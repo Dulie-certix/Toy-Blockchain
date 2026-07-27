@@ -1,0 +1,13 @@
+# Build output
+toy-blockchain
+toy-blockchain.exe
+
+# Runtime state
+ledger.json
+ledger.json.tmp
+
+# IDE
+.vscode/
+
+# Assessment PDF
+*.pdf

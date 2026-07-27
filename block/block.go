@@ -1,47 +1,53 @@
 package block
 
 import (
-	"fmt"
-	"time"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"toy-blockchain/transaction"
-	"toy-blockchain/utils"
 )
 
+const GenesisTimestamp int64 = 1700000000
+const GenesisPrevHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
 type Block struct {
-	Index		int
-	Timestamp   int64
+	Index        int
+	Timestamp    int64
 	Transactions []transaction.Transaction
-	PreviousHash  string
-	Nonce       int
-	Hash		string
+	PreviousHash string
+	Nonce        int
+	Hash         string
 }
 
 // Create a Root of the block
-func NewGenesisBlock() Block{
+func NewGenesisBlock() Block {
 	block := Block{
-		Index: 0,
-		Timestamp: time.Now().Unix(),
+		Index:        0,
+		Timestamp:    GenesisTimestamp,
 		Transactions: []transaction.Transaction{},
-		PreviousHash: "00000000000000000000000000000000",
-		Nonce: 0,
+		PreviousHash: GenesisPrevHash,
+		Nonce:        0,
 	}
-
 	block.Hash = block.CalculateHash()
-
 	return block
 }
 
 // function for struct
-func(b*Block) CalculateHash() string { 
-
-	data := fmt.Sprintf(
-		"%d%d%v%s%d", 
-		b.Index, 
-		b.Timestamp, 
-		b.Transactions,
-		b.PreviousHash, 
-		b.Nonce,
-	)
-
-	return utils.CalculateHash(data)
+func (b *Block) CalculateHash() string {
+	type hashInput struct {
+		Index        int
+		Timestamp    int64
+		Transactions []transaction.Transaction
+		PreviousHash string
+		Nonce        int
+	}
+	data, _ := json.Marshal(hashInput{
+		Index:        b.Index,
+		Timestamp:    b.Timestamp,
+		Transactions: b.Transactions,
+		PreviousHash: b.PreviousHash,
+		Nonce:        b.Nonce,
+	})
+	hash := sha256.Sum256([]byte(data))
+	return hex.EncodeToString(hash[:])
 }

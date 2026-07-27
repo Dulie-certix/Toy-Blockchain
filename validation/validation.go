@@ -1,25 +1,69 @@
 package validation
 
 import (
+	"strings"
 	"toy-blockchain/blockchain"
+	"toy-blockchain/mining"
 )
 
-func IsValid(bc *blockchain.Blockchain) bool{
+// IsValid checks all 5 invariants.
+// Returns (true, -1) if valid, or (false, offendingIndex) on first failure.
+func IsValid(bc *blockchain.Blockchain) (bool, int) {
+	blocks := bc.Blocks
 
-	for i :=1; i<len(bc.Blocks); i++{
-
-		current := bc.Blocks[i]
-		previous := bc.Blocks[i-1]
-
-		if current.Hash != current.CalculateHash(){
-			return false
-		}
-
-		if current.PreviousHash != previous.Hash{
-			return false
-		}
-	
+	if len(blocks) == 0 {
+		return false, 0
 	}
 
-	return true
+	// Check genesis separately
+	genesis := blocks[0]
+	if genesis.Hash != genesis.CalculateHash() {
+		return false, 0
+	}
+
+	balances := make(map[string]int64)
+
+	for i := 1; i < len(blocks); i++ {
+		cur := blocks[i]
+		prev := blocks[i-1]
+
+		// 1. Hash integrity
+		if cur.Hash != cur.CalculateHash() {
+			return false, i
+		}
+
+		// 2. Chain linkage
+		if cur.PreviousHash != prev.Hash {
+			return false, i
+		}
+
+		// 3. Proof-of-Work
+		if !strings.HasPrefix(cur.Hash, strings.Repeat("0", mining.Difficulty)) {
+			return false, i
+		}
+
+		// 4. Index and timestamp order
+		if cur.Index != prev.Index+1 {
+			return false, i
+		}
+		if cur.Timestamp <= prev.Timestamp {
+			return false, i
+		}
+
+		// 5. Ledger replay — detect overspend
+		for _, tx := range cur.Transactions {
+			if tx.Amount <= 0 {
+				return false, i
+			}
+			if tx.Sender != blockchain.Faucet {
+				if balances[tx.Sender] < tx.Amount {
+					return false, i
+				}
+				balances[tx.Sender] -= tx.Amount
+			}
+			balances[tx.Recipient] += tx.Amount
+		}
+	}
+
+	return true, -1
 }

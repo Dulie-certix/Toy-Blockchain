@@ -1,29 +1,37 @@
 package mining
 
 import (
-	"fmt"
 	"strings"
+	"time"
 	"toy-blockchain/block"
 )
 
-func Mine(b *block.Block, difficulty int) {
+type MineResult struct {
+	Nonce    int
+	Attempts int
+	Elapsed  time.Duration
+	Hash     string
+}
 
+func Mine(b *block.Block, difficulty int) MineResult {
 	target := strings.Repeat("0", difficulty)
+	start := time.Now()
+	attempts := 0
 
-	_= target
-
-	fmt.Println("Mining Started........")
 	for {
 		b.Hash = b.CalculateHash()
-
-		if strings.HasPrefix(b.Hash,target){
-			fmt.Println("Mining Finished!")
-			fmt.Println("Nonce:", b.Nonce)
-			fmt.Println("Hash :", b.Hash)
-			break
-			
+		attempts++
+		if strings.HasPrefix(b.Hash, target) {
+			return MineResult{
+				Nonce:    b.Nonce,
+				Attempts: attempts,
+				Elapsed:  time.Since(start),
+				Hash:     b.Hash,
+			}
 		}
-
+		if b.Nonce == int(^uint(0)>>1) {
+			return MineResult{}
+		}
 		b.Nonce++
 	}
 }

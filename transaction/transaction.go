@@ -1,15 +1,30 @@
 package transaction
 
+import (
+	"crypto/rand"
+	"encoding/hex"
+)
+
 type Transaction struct {
+	ID        string
 	Sender    string
 	Recipient string
-	Amount    float64
+	Amount    int64
 }
 
-func NewTransaction(sender, recipient string, amount float64) Transaction {
+func NewTransaction(sender, recipient string, amount int64) Transaction {
+	id := make([]byte, 16)
+	rand.Read(id)
 	return Transaction{
-		Sender: sender,
+		ID:        hex.EncodeToString(id),
+		Sender:    sender,
 		Recipient: recipient,
-		Amount: amount,
+		Amount:    amount,
 	}
+}
+
+func (t Transaction) IsValid() bool {
+	return t.Sender != "" &&
+		t.Recipient != "" &&
+		t.Amount > 0
 }

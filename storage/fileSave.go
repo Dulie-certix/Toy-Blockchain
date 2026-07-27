@@ -1,25 +1,20 @@
 package storage
 
 import (
-	"os"
 	"encoding/json"
+	"os"
 
 	"toy-blockchain/blockchain"
 )
 
-func SaveBlockchain(bc *blockchain.Blockchain) error{
-	
-	data, err := json.MarshalIndent(bc.Blocks, "","    ")
-
-	if err != nil{
-		return err
-	}
-
-	err = os.WriteFile("ledger.json", data, 0644)
-
+func SaveBlockchain(bc *blockchain.Blockchain, path string) error {
+	data, err := json.MarshalIndent(bc.Blocks, "", "    ")
 	if err != nil {
 		return err
 	}
-
-	return nil
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
