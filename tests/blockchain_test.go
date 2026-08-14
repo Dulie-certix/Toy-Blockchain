@@ -3,12 +3,21 @@ package tests
 import (
 	"strings"
 	"testing"
+	"time"
 	"toy-blockchain/block"
 	"toy-blockchain/blockchain"
 	"toy-blockchain/mining"
+	"toy-blockchain/node"
 	"toy-blockchain/transaction"
 	"toy-blockchain/validation"
 )
+
+func signedTx(sender, recipient string, amount int64) transaction.Transaction {
+	kp, _ := node.GenerateKeyPair()
+	tx := transaction.NewTransaction(sender, recipient, amount)
+	tx.Sign(kp.PrivateKey)
+	return tx
+}
 
 // 1. Hash determinism — same block always produces same hash
 func TestHashDeterminism(t *testing.T) {
@@ -61,7 +70,6 @@ func TestTamperedChainInvalid(t *testing.T) {
 	bc.AddTransaction(tx)
 	bc.MineBlock()
 
-	// tamper the amount directly in the stored block
 	bc.Blocks[1].Transactions[0].Amount = 9999
 
 	valid, _ := validation.IsValid(bc)
@@ -73,8 +81,7 @@ func TestTamperedChainInvalid(t *testing.T) {
 // 4a. Overspend rejected
 func TestOverspendRejected(t *testing.T) {
 	bc := blockchain.NewBlockchain()
-	// Alice has 0 balance — sending 50 should fail
-	tx := transaction.NewTransaction("Alice", "Bob", 50)
+	tx := signedTx("Alice", "Bob", 50)
 	err := bc.AddTransaction(tx)
 	if err == nil {
 		t.Error("overspend should be rejected")
@@ -98,5 +105,65 @@ func TestFaucetAccepted(t *testing.T) {
 	err := bc.AddTransaction(tx)
 	if err != nil {
 		t.Errorf("faucet transaction should be accepted: %v", err)
+	}
+}
+
+// 5a. Signed transaction is accepted by blockchain
+func TestSignedTransactionAccepted(t *testing.T) {
+	bc := blockchain.NewBlockchain()
+	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
+	bc.AddTransaction(fund)
+	bc.MineBlock()
+
+	tx := signedTx("Alice", "Bob", 40)
+	if err := bc.AddTransaction(tx); err != nil {
+		t.Errorf("signed transaction should be accepted: %v", err)
+	}
+}
+
+// 5b. Unsigned non-FAUCET transaction is rejected
+func TestUnsignedTransactionRejected(t *testing.T) {
+	bc := blockchain.NewBlockchain()
+	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
+	bc.AddTransaction(fund)
+	bc.MineBlock()
+
+	tx := transaction.NewTransaction("Alice", "Bob", 40)
+	if err := bc.AddTransaction(tx); err == nil {
+		t.Error("unsigned transaction should be rejected")
+	}
+}
+
+// 5c. Tampered signed transaction is rejected
+func TestTamperedSignatureRejected(t *testing.T) {
+	bc := blockchain.NewBlockchain()
+	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
+	bc.AddTransaction(fund)
+	bc.MineBlock()
+
+	tx := signedTx("Alice", "Bob", 40)
+	tx.Amount = 99
+	if err := bc.AddTransaction(tx); err == nil {
+		t.Error("tampered transaction should be rejected")
+	}
+}
+
+// 5d. Chain with signed transactions validates correctly
+func TestSignedChainValid(t *testing.T) {
+	bc := blockchain.NewBlockchain()
+	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
+	bc.AddTransaction(fund)
+	bc.MineBlock()
+
+	// Sleep ensures the second block gets a strictly greater Unix timestamp.
+	time.Sleep(time.Second)
+
+	tx := signedTx("Alice", "Bob", 40)
+	bc.AddTransaction(tx)
+	bc.MineBlock()
+
+	valid, idx := validation.IsValid(bc)
+	if !valid {
+		t.Errorf("signed chain should be valid, failed at block %d", idx)
 	}
 }

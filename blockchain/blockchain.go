@@ -54,6 +54,9 @@ func (bc *Blockchain) AddTransaction(tx transaction.Transaction) error {
 		return errors.New("amount must be positive")
 	}
 	if tx.Sender != Faucet {
+		if !tx.Verify() {
+			return errors.New("invalid transaction signature")
+		}
 		if bc.GetBalance(tx.Sender) < tx.Amount {
 			return errors.New("insufficient balance")
 		}

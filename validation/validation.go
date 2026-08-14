@@ -6,7 +6,7 @@ import (
 	"toy-blockchain/mining"
 )
 
-// IsValid checks all 5 invariants.
+// IsValid checks all 6 invariants.
 // Returns (true, -1) if valid, or (false, offendingIndex) on first failure.
 func IsValid(bc *blockchain.Blockchain) (bool, int) {
 	blocks := bc.Blocks
@@ -38,7 +38,7 @@ func IsValid(bc *blockchain.Blockchain) (bool, int) {
 		}
 
 		// 3. Proof-of-Work
-		if !strings.HasPrefix(cur.Hash, strings.Repeat("0", mining.Difficulty)) {
+		if !strings.HasPrefix(cur.Hash, strings.Repeat("0", mining.ActiveDifficulty)) {
 			return false, i
 		}
 
@@ -56,6 +56,10 @@ func IsValid(bc *blockchain.Blockchain) (bool, int) {
 				return false, i
 			}
 			if tx.Sender != blockchain.Faucet {
+				// 6. Signature verification
+				if !tx.Verify() {
+					return false, i
+				}
 				if balances[tx.Sender] < tx.Amount {
 					return false, i
 				}
