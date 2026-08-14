@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"sync"
@@ -10,15 +11,21 @@ import (
 )
 
 type Server struct {
-	bc    *blockchain.Blockchain
-	kp    KeyPair
-	peers *PeerSet
-	mu    sync.RWMutex
-	mux   *http.ServeMux
+	bc      *blockchain.Blockchain
+	kp      KeyPair
+	peers   *PeerSet
+	mu      sync.RWMutex
+	seenTxs map[string]struct{}
+	mux     *http.ServeMux
 }
 
 func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet) *Server {
-	s := &Server{bc: bc, kp: kp, peers: peers}
+	s := &Server{
+		bc:      bc,
+		kp:      kp,
+		peers:   peers,
+		seenTxs: make(map[string]struct{}),
+	}
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("/status", s.handleStatus)
 	s.mux.HandleFunc("/blockchain", s.handleBlockchain)
@@ -79,14 +86,44 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
 		return
 	}
+
 	s.mu.Lock()
+	if _, seen := s.seenTxs[tx.ID]; seen {
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusAlreadyReported) // 208 — already processed, no re-broadcast
+		return
+	}
 	err := s.bc.AddTransaction(tx)
-	s.mu.Unlock()
 	if err != nil {
+		s.mu.Unlock()
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.seenTxs[tx.ID] = struct{}{}
+	peers := s.peers.List()
+	s.mu.Unlock()
+
+	go s.broadcastTx(tx, peers)
+
 	writeJSON(w, http.StatusCreated, map[string]string{"id": tx.ID})
+}
+
+// broadcastTx fans the transaction out to all known peers, fire-and-forget.
+// Peer failures are silently ignored — gossip is best-effort.
+func (s *Server) broadcastTx(tx transaction.Transaction, peers []string) {
+	data, err := json.Marshal(tx)
+	if err != nil {
+		return
+	}
+	for _, addr := range peers {
+		go func(peer string) {
+			url := "http://" + peer + "/transactions"
+			resp, err := http.Post(url, "application/json", bytes.NewReader(data))
+			if err == nil {
+				resp.Body.Close()
+			}
+		}(addr)
+	}
 }
 
 // GET /peers        — list peers
