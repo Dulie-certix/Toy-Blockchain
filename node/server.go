@@ -10,18 +10,20 @@ import (
 )
 
 type Server struct {
-	bc  *blockchain.Blockchain
-	kp  KeyPair
-	mu  sync.RWMutex
-	mux *http.ServeMux
+	bc    *blockchain.Blockchain
+	kp    KeyPair
+	peers *PeerSet
+	mu    sync.RWMutex
+	mux   *http.ServeMux
 }
 
-func NewServer(bc *blockchain.Blockchain, kp KeyPair) *Server {
-	s := &Server{bc: bc, kp: kp}
+func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet) *Server {
+	s := &Server{bc: bc, kp: kp, peers: peers}
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("/status", s.handleStatus)
 	s.mux.HandleFunc("/blockchain", s.handleBlockchain)
 	s.mux.HandleFunc("/transactions", s.handleTransactions)
+	s.mux.HandleFunc("/peers", s.handlePeers)
 	return s
 }
 
@@ -85,6 +87,44 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"id": tx.ID})
+}
+
+// GET /peers        — list peers
+// POST /peers       — add peer    {"address":"host:port"}
+// DELETE /peers     — remove peer {"address":"host:port"}
+func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"peers": s.peers.List()})
+
+	case http.MethodPost:
+		var body struct {
+			Address string `json:"address"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Address == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "address required"})
+			return
+		}
+		if err := s.peers.Add(body.Address); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]string{"address": body.Address})
+
+	case http.MethodDelete:
+		var body struct {
+			Address string `json:"address"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Address == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "address required"})
+			return
+		}
+		s.peers.Remove(body.Address)
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

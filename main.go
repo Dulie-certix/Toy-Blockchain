@@ -29,8 +29,9 @@ func main() {
 			fmt.Println("Failed to initialize key pair:", err)
 			return
 		}
-		srv := node.NewServer(bc, kp)
 		addr := ":" + *httpPort
+		peers := node.NewPeerSet(addr)
+		srv := node.NewServer(bc, kp, peers)
 		fmt.Printf("HTTP API listening on %s\n", addr)
 		go func() {
 			if err := srv.Start(addr); err != nil {
