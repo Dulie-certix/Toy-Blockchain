@@ -14,14 +14,18 @@ import (
 )
 
 type Server struct {
-	bc         *blockchain.Blockchain
-	kp         KeyPair
-	peers      *PeerSet
-	forks      *ForkSet
-	mu         sync.RWMutex
+	bc    *blockchain.Blockchain
+	kp    KeyPair
+	peers *PeerSet
+	forks *ForkSet
+
+	// mu protects only seenTxs and seenBlocks.
+	// blockchain state is protected by blockchain's own internal mutex.
+	mu         sync.Mutex
 	seenTxs    map[string]struct{}
 	seenBlocks map[string]struct{}
-	mux        *http.ServeMux
+
+	mux *http.ServeMux
 }
 
 func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet) *Server {
@@ -59,11 +63,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.mu.RLock()
+	// blockchain methods are individually safe; no server lock needed here.
 	size := s.bc.Size()
-	pending := len(s.bc.Pending)
+	pending := s.bc.PendingCount()
 	valid, _ := validation.IsValid(s.bc)
-	s.mu.RUnlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"blocks":     size,
@@ -79,11 +82,7 @@ func (s *Server) handleBlockchain(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	s.mu.RLock()
-	blocks := s.bc.Blocks
-	s.mu.RUnlock()
-
-	writeJSON(w, http.StatusOK, blocks)
+	writeJSON(w, http.StatusOK, s.bc.BlocksCopy())
 }
 
 // POST /transactions
@@ -104,12 +103,15 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAlreadyReported)
 		return
 	}
-	err := s.bc.AddTransaction(tx)
-	if err != nil {
-		s.mu.Unlock()
+	s.mu.Unlock()
+
+	// AddTransaction acquires blockchain's own lock internally.
+	if err := s.bc.AddTransaction(tx); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+
+	s.mu.Lock()
 	s.seenTxs[tx.ID] = struct{}{}
 	peers := s.peers.List()
 	s.mu.Unlock()
@@ -119,21 +121,24 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"id": tx.ID})
 }
 
-// POST /mine — mine pending transactions and broadcast the new block to peers
+// POST /mine — mine pending transactions and broadcast the new block to peers.
+// Mining runs outside any lock; only the seen-set update is locked.
 func (s *Server) handleMine(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	s.mu.Lock()
+	// MineBlock internally: snapshots pending (read lock), mines without lock,
+	// then commits (write lock). No server lock needed.
 	result, err := s.bc.MineBlock()
 	if err != nil {
-		s.mu.Unlock()
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	minedBlock := s.bc.GetLatestBlock()
+
+	s.mu.Lock()
 	s.seenBlocks[minedBlock.Hash] = struct{}{}
 	peers := s.peers.List()
 	s.mu.Unlock()
@@ -149,7 +154,7 @@ func (s *Server) handleMine(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// POST /blocks — receive a gossiped block from a peer
+// POST /blocks — receive a gossiped block from a peer.
 func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -167,6 +172,9 @@ func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAlreadyReported)
 		return
 	}
+	s.mu.Unlock()
+
+	// AppendBlock acquires blockchain's write lock internally.
 	err := s.bc.AppendBlock(b)
 	if err != nil {
 		// Fork detection: incoming block is individually valid but does not
@@ -174,20 +182,20 @@ func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 		if fork, detected := s.detectFork(b); detected {
 			s.forks.Record(fork)
 
-			// Attempt reorganization: build the competing chain as the shared
-			// prefix up to the fork point plus the incoming block.
 			competing := s.buildCompetingChain(b)
 			if competing != nil {
-				candidate := &blockchain.Blockchain{Blocks: competing}
+				candidate := &blockchain.Blockchain{}
+				candidate.SetBlocks(competing)
 				if valid, _ := validation.IsValid(candidate); valid {
 					result, reorgErr := s.bc.Reorganize(competing)
 					if reorgErr == nil {
-						// Mark all new chain hashes as seen.
+						s.mu.Lock()
 						for _, nb := range competing {
 							s.seenBlocks[nb.Hash] = struct{}{}
 						}
 						peers := s.peers.List()
 						s.mu.Unlock()
+
 						go s.broadcastBlock(b, peers)
 						writeJSON(w, http.StatusOK, map[string]any{
 							"status":   "reorg",
@@ -199,7 +207,6 @@ func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			s.mu.Unlock()
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error":    "fork detected",
 				"height":   fork.Height,
@@ -208,10 +215,11 @@ func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.mu.Unlock()
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+
+	s.mu.Lock()
 	s.seenBlocks[b.Hash] = struct{}{}
 	peers := s.peers.List()
 	s.mu.Unlock()
@@ -225,16 +233,13 @@ func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 // detectFork checks whether the incoming block forks off a block we already hold.
-// Must be called with s.mu held.
 func (s *Server) detectFork(incoming block.Block) (Fork, bool) {
-	// The incoming block must itself be individually valid (hash + PoW).
 	if incoming.Hash != incoming.CalculateHash() {
 		return Fork{}, false
 	}
-	for _, b := range s.bc.Blocks {
+	blocks := s.bc.BlocksCopy()
+	for _, b := range blocks {
 		if b.Hash == incoming.PreviousHash {
-			// incoming.PreviousHash points to a block we have — find what we
-			// already have at incoming.Index (the competing block).
 			localHash := ""
 			if local, ok := s.bc.GetBlock(incoming.Index); ok {
 				localHash = local.Hash
@@ -252,13 +257,12 @@ func (s *Server) detectFork(incoming block.Block) (Fork, bool) {
 
 // buildCompetingChain constructs a candidate chain consisting of our blocks up
 // to and including the fork point, followed by the incoming block.
-// Returns nil if the fork point cannot be found.
-// Must be called with s.mu held.
 func (s *Server) buildCompetingChain(incoming block.Block) []block.Block {
-	for i, b := range s.bc.Blocks {
+	blocks := s.bc.BlocksCopy()
+	for i, b := range blocks {
 		if b.Hash == incoming.PreviousHash {
 			prefix := make([]block.Block, i+1)
-			copy(prefix, s.bc.Blocks[:i+1])
+			copy(prefix, blocks[:i+1])
 			return append(prefix, incoming)
 		}
 	}
@@ -358,21 +362,20 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Network fetch — no lock held.
 	incoming, err := fetchChain(body.Address)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not fetch chain: " + err.Error()})
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if len(incoming) <= len(s.bc.Blocks) {
+	if len(incoming) <= s.bc.Size() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "already up to date"})
 		return
 	}
 
-	candidate := &blockchain.Blockchain{Blocks: incoming}
+	candidate := &blockchain.Blockchain{}
+	candidate.SetBlocks(incoming)
 	if valid, idx := validation.IsValid(candidate); !valid {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": fmt.Sprintf("incoming chain invalid at block %d", idx),
@@ -380,11 +383,15 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Mark all new block hashes as seen to suppress redundant gossip
+	// ReplaceChain acquires blockchain's write lock internally.
+	s.bc.ReplaceChain(incoming)
+
+	// Mark all new block hashes as seen to suppress redundant gossip.
+	s.mu.Lock()
 	for _, b := range incoming {
 		s.seenBlocks[b.Hash] = struct{}{}
 	}
-	s.bc.ReplaceChain(incoming)
+	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "synced",

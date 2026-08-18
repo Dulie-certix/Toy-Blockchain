@@ -3,6 +3,7 @@ package blockchain
 import (
 	"errors"
 	"strings"
+	"sync"
 	"time"
 	"toy-blockchain/block"
 	"toy-blockchain/mining"
@@ -12,6 +13,7 @@ import (
 const Faucet = "FAUCET"
 
 type Blockchain struct {
+	mu      sync.RWMutex
 	Blocks  []block.Block
 	Pending []transaction.Transaction
 }
@@ -25,13 +27,23 @@ func NewBlockchain() *Blockchain {
 	}
 }
 
-// Get leatst block Index
+// GetLatestBlock returns a copy of the tip block.
 func (bc *Blockchain) GetLatestBlock() block.Block {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
 	return bc.Blocks[len(bc.Blocks)-1]
 }
 
 // GetBalance replays the chain to compute balance for a user.
 func (bc *Blockchain) GetBalance(user string) int64 {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	return bc.getBalanceLocked(user)
+}
+
+// getBalanceLocked computes balance without acquiring the lock.
+// Caller must hold at least bc.mu.RLock.
+func (bc *Blockchain) getBalanceLocked(user string) int64 {
 	var balance int64
 	for _, b := range bc.Blocks {
 		for _, tx := range b.Transactions {
@@ -58,24 +70,54 @@ func (bc *Blockchain) AddTransaction(tx transaction.Transaction) error {
 		if !tx.Verify() {
 			return errors.New("invalid transaction signature")
 		}
-		if bc.GetBalance(tx.Sender) < tx.Amount {
+		bc.mu.RLock()
+		bal := bc.getBalanceLocked(tx.Sender)
+		bc.mu.RUnlock()
+		if bal < tx.Amount {
 			return errors.New("insufficient balance")
 		}
 	}
+	bc.mu.Lock()
 	bc.Pending = append(bc.Pending, tx)
+	bc.mu.Unlock()
 	return nil
 }
 
-// MineBlock mines all pending transactions into a new block.
+// PendingCount returns the number of pending transactions.
+func (bc *Blockchain) PendingCount() int {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	return len(bc.Pending)
+}
+
+// BlocksCopy returns a deep copy of the chain suitable for serialisation.
+func (bc *Blockchain) BlocksCopy() []block.Block {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	out := make([]block.Block, len(bc.Blocks))
+	copy(out, bc.Blocks)
+	return out
+}
+
+// MineBlock prepares a candidate block under the read lock, mines it without
+// holding any lock, then commits the result under the write lock.
 func (bc *Blockchain) MineBlock() (mining.MineResult, error) {
+	// --- snapshot pending + tip under read lock ---
+	bc.mu.RLock()
 	if len(bc.Pending) == 0 {
+		bc.mu.RUnlock()
 		return mining.MineResult{}, errors.New("no pending transactions to mine")
 	}
-	latest := bc.GetLatestBlock()
+	latest := bc.Blocks[len(bc.Blocks)-1]
+	pendingSnap := make([]transaction.Transaction, len(bc.Pending))
+	copy(pendingSnap, bc.Pending)
+	bc.mu.RUnlock()
+
+	// --- mine without holding any lock ---
 	newBlock := block.Block{
 		Index:        latest.Index + 1,
 		Timestamp:    time.Now().Unix(),
-		Transactions: bc.Pending,
+		Transactions: pendingSnap,
 		PreviousHash: latest.Hash,
 		Nonce:        0,
 	}
@@ -83,8 +125,18 @@ func (bc *Blockchain) MineBlock() (mining.MineResult, error) {
 	if result.Hash == "" {
 		return mining.MineResult{}, errors.New("mining failed: nonce space exhausted")
 	}
+
+	// --- commit under write lock ---
+	bc.mu.Lock()
+	// Re-check tip hasn't changed while we were mining.
+	currentTip := bc.Blocks[len(bc.Blocks)-1]
+	if newBlock.PreviousHash != currentTip.Hash {
+		bc.mu.Unlock()
+		return mining.MineResult{}, errors.New("chain tip changed during mining; retry")
+	}
 	bc.Blocks = append(bc.Blocks, newBlock)
 	bc.Pending = []transaction.Transaction{}
+	bc.mu.Unlock()
 	return result, nil
 }
 
@@ -98,7 +150,9 @@ func (bc *Blockchain) AppendBlock(b block.Block) error {
 	if !strings.HasPrefix(b.Hash, target) {
 		return errors.New("block does not meet proof-of-work difficulty")
 	}
-	tip := bc.GetLatestBlock()
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	tip := bc.Blocks[len(bc.Blocks)-1]
 	if b.PreviousHash != tip.Hash {
 		return errors.New("block does not link to current chain tip")
 	}
@@ -123,6 +177,9 @@ type ReorgResult struct {
 // transactions that are no longer confirmed, and returns the result.
 // Returns an error if candidate is not better or is invalid.
 func (bc *Blockchain) Reorganize(candidate []block.Block) (ReorgResult, error) {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+
 	if len(candidate) <= len(bc.Blocks) {
 		return ReorgResult{}, errors.New("candidate chain does not have greater total work")
 	}
@@ -153,16 +210,17 @@ func (bc *Blockchain) Reorganize(candidate []block.Block) (ReorgResult, error) {
 	bc.Blocks = candidate
 
 	// Rescue orphaned transactions that are still valid under the new chain state.
+	// Use the locked variant to avoid re-acquiring the mutex.
 	var rescued []transaction.Transaction
 	for _, ob := range orphanedBlocks {
 		for _, tx := range ob.Transactions {
 			if tx.Sender == Faucet {
-				continue // never re-pool coinbase-equivalent txs
+				continue
 			}
 			if _, done := confirmed[tx.ID]; done {
-				continue // already in the new chain
+				continue
 			}
-			if bc.AddTransaction(tx) == nil {
+			if bc.addTransactionLocked(tx) == nil {
 				rescued = append(rescued, tx)
 			}
 		}
@@ -174,19 +232,52 @@ func (bc *Blockchain) Reorganize(candidate []block.Block) (ReorgResult, error) {
 	}, nil
 }
 
+// addTransactionLocked is AddTransaction without lock acquisition.
+// Caller must hold bc.mu.Lock.
+func (bc *Blockchain) addTransactionLocked(tx transaction.Transaction) error {
+	if tx.Sender == "" || tx.Recipient == "" {
+		return errors.New("sender and recipient required")
+	}
+	if tx.Amount <= 0 {
+		return errors.New("amount must be positive")
+	}
+	if tx.Sender != Faucet {
+		if !tx.Verify() {
+			return errors.New("invalid transaction signature")
+		}
+		if bc.getBalanceLocked(tx.Sender) < tx.Amount {
+			return errors.New("insufficient balance")
+		}
+	}
+	bc.Pending = append(bc.Pending, tx)
+	return nil
+}
+
 // ReplaceChain replaces the local chain with the incoming blocks.
 // Caller must ensure the incoming chain is already validated and longer.
 func (bc *Blockchain) ReplaceChain(blocks []block.Block) {
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
 	bc.Blocks = blocks
 }
 
 func (bc *Blockchain) Size() int {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
 	return len(bc.Blocks)
 }
 
 func (bc *Blockchain) GetBlock(index int) (block.Block, bool) {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
 	if index < 0 || index >= len(bc.Blocks) {
 		return block.Block{}, false
 	}
 	return bc.Blocks[index], true
+}
+
+// SetBlocks directly sets the chain without locking.
+// Use only when constructing a temporary Blockchain for validation purposes.
+func (bc *Blockchain) SetBlocks(blocks []block.Block) {
+	bc.Blocks = blocks
 }

@@ -70,7 +70,9 @@ func TestTamperedChainInvalid(t *testing.T) {
 	bc.AddTransaction(tx)
 	bc.MineBlock()
 
-	bc.Blocks[1].Transactions[0].Amount = 9999
+	blocks := bc.BlocksCopy()
+	blocks[1].Transactions[0].Amount = 9999
+	bc.SetBlocks(blocks)
 
 	valid, _ := validation.IsValid(bc)
 	if valid {

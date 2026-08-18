@@ -87,7 +87,9 @@ func TestSyncInvalidChainRejected(t *testing.T) {
 	bc.AddTransaction(tx)
 	bc.MineBlock()
 	// Tamper the stored block's amount — hash will no longer match
-	bc.Blocks[1].Transactions[0].Amount = 9999
+	blocks := bc.BlocksCopy()
+	blocks[1].Transactions[0].Amount = 9999
+	bc.SetBlocks(blocks)
 
 	hsBad := httptest.NewServer(srvBad)
 	defer hsBad.Close()

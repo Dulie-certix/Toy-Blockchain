@@ -9,7 +9,7 @@ import (
 // IsValid checks all 6 invariants.
 // Returns (true, -1) if valid, or (false, offendingIndex) on first failure.
 func IsValid(bc *blockchain.Blockchain) (bool, int) {
-	blocks := bc.Blocks
+	blocks := bc.BlocksCopy()
 
 	if len(blocks) == 0 {
 		return false, 0

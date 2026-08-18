@@ -43,8 +43,10 @@ func buildChain(t *testing.T, n int) *blockchain.Blockchain {
 		mineBlock(t, bc, []transaction.Transaction{tx})
 		if i < n-1 {
 			// Ensure strictly increasing timestamps for multi-block chains.
-			bc.Blocks[len(bc.Blocks)-1].Timestamp = bc.Blocks[len(bc.Blocks)-2].Timestamp + int64(i+1)
-			bc.Blocks[len(bc.Blocks)-1].Hash = bc.Blocks[len(bc.Blocks)-1].CalculateHash()
+			blocks := bc.BlocksCopy()
+			blocks[len(blocks)-1].Timestamp = blocks[len(blocks)-2].Timestamp + int64(i+1)
+			blocks[len(blocks)-1].Hash = blocks[len(blocks)-1].CalculateHash()
+			bc.SetBlocks(blocks)
 		}
 	}
 	return bc
@@ -81,14 +83,16 @@ func TestReorgReplacesChain(t *testing.T) {
 		competing.AddTransaction(tx2)
 		competing.MineBlock()
 		if i > 0 {
-			competing.Blocks[len(competing.Blocks)-1].Timestamp =
-				competing.Blocks[len(competing.Blocks)-2].Timestamp + int64(i+1)
-			competing.Blocks[len(competing.Blocks)-1].Hash =
-				competing.Blocks[len(competing.Blocks)-1].CalculateHash()
+			blocks := competing.BlocksCopy()
+			blocks[len(blocks)-1].Timestamp =
+				blocks[len(blocks)-2].Timestamp + int64(i+1)
+			blocks[len(blocks)-1].Hash =
+				blocks[len(blocks)-1].CalculateHash()
+			competing.SetBlocks(blocks)
 		}
 	}
 
-	result, err := local.Reorganize(competing.Blocks)
+	result, err := local.Reorganize(competing.BlocksCopy())
 	if err != nil {
 		t.Fatalf("Reorganize: %v", err)
 	}
@@ -107,7 +111,7 @@ func TestReorgRejectsShortChain(t *testing.T) {
 	mineBlock(t, local, []transaction.Transaction{tx})
 
 	shorter := blockchain.NewBlockchain() // only genesis
-	_, err := local.Reorganize(shorter.Blocks)
+	_, err := local.Reorganize(shorter.BlocksCopy())
 	if err == nil {
 		t.Error("expected error for shorter candidate chain, got nil")
 	}
@@ -121,10 +125,12 @@ func TestReorgOrphanedBlocksIdentified(t *testing.T) {
 		tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 10)
 		local.AddTransaction(tx)
 		local.MineBlock()
-		local.Blocks[len(local.Blocks)-1].Timestamp =
-			local.Blocks[len(local.Blocks)-2].Timestamp + int64(i+1)
-		local.Blocks[len(local.Blocks)-1].Hash =
-			local.Blocks[len(local.Blocks)-1].CalculateHash()
+		blocks := local.BlocksCopy()
+		blocks[len(blocks)-1].Timestamp =
+			blocks[len(blocks)-2].Timestamp + int64(i+1)
+		blocks[len(blocks)-1].Hash =
+			blocks[len(blocks)-1].CalculateHash()
+		local.SetBlocks(blocks)
 	}
 
 	// Build a 4-block competing chain from genesis (longer)
@@ -133,13 +139,15 @@ func TestReorgOrphanedBlocksIdentified(t *testing.T) {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Bob", 5)
 		competing.AddTransaction(tx2)
 		competing.MineBlock()
-		competing.Blocks[len(competing.Blocks)-1].Timestamp =
-			competing.Blocks[len(competing.Blocks)-2].Timestamp + int64(i+1)
-		competing.Blocks[len(competing.Blocks)-1].Hash =
-			competing.Blocks[len(competing.Blocks)-1].CalculateHash()
+		blocks2 := competing.BlocksCopy()
+		blocks2[len(blocks2)-1].Timestamp =
+			blocks2[len(blocks2)-2].Timestamp + int64(i+1)
+		blocks2[len(blocks2)-1].Hash =
+			blocks2[len(blocks2)-1].CalculateHash()
+		competing.SetBlocks(blocks2)
 	}
 
-	result, err := local.Reorganize(competing.Blocks)
+	result, err := local.Reorganize(competing.BlocksCopy())
 	if err != nil {
 		t.Fatalf("Reorganize: %v", err)
 	}
@@ -170,13 +178,15 @@ func TestReorgRescuesOrphanedTransactions(t *testing.T) {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 		competing.AddTransaction(tx2)
 		competing.MineBlock()
-		competing.Blocks[len(competing.Blocks)-1].Timestamp =
-			competing.Blocks[len(competing.Blocks)-2].Timestamp + int64(i+1)
-		competing.Blocks[len(competing.Blocks)-1].Hash =
-			competing.Blocks[len(competing.Blocks)-1].CalculateHash()
+		blocks := competing.BlocksCopy()
+		blocks[len(blocks)-1].Timestamp =
+			blocks[len(blocks)-2].Timestamp + int64(i+1)
+		blocks[len(blocks)-1].Hash =
+			blocks[len(blocks)-1].CalculateHash()
+		competing.SetBlocks(blocks)
 	}
 
-	result, err := local.Reorganize(competing.Blocks)
+	result, err := local.Reorganize(competing.BlocksCopy())
 	if err != nil {
 		t.Fatalf("Reorganize: %v", err)
 	}
@@ -211,13 +221,15 @@ func TestReorgFaucetTxNotRescued(t *testing.T) {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Bob", 5)
 		competing.AddTransaction(tx2)
 		competing.MineBlock()
-		competing.Blocks[len(competing.Blocks)-1].Timestamp =
-			competing.Blocks[len(competing.Blocks)-2].Timestamp + int64(i+1)
-		competing.Blocks[len(competing.Blocks)-1].Hash =
-			competing.Blocks[len(competing.Blocks)-1].CalculateHash()
+		blocks := competing.BlocksCopy()
+		blocks[len(blocks)-1].Timestamp =
+			blocks[len(blocks)-2].Timestamp + int64(i+1)
+		blocks[len(blocks)-1].Hash =
+			blocks[len(blocks)-1].CalculateHash()
+		competing.SetBlocks(blocks)
 	}
 
-	result, err := local.Reorganize(competing.Blocks)
+	result, err := local.Reorganize(competing.BlocksCopy())
 	if err != nil {
 		t.Fatalf("Reorganize: %v", err)
 	}
@@ -241,13 +253,15 @@ func TestReorgLedgerRebuilt(t *testing.T) {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Bob", 200)
 		competing.AddTransaction(tx2)
 		competing.MineBlock()
-		competing.Blocks[len(competing.Blocks)-1].Timestamp =
-			competing.Blocks[len(competing.Blocks)-2].Timestamp + int64(i+1)
-		competing.Blocks[len(competing.Blocks)-1].Hash =
-			competing.Blocks[len(competing.Blocks)-1].CalculateHash()
+		blocks := competing.BlocksCopy()
+		blocks[len(blocks)-1].Timestamp =
+			blocks[len(blocks)-2].Timestamp + int64(i+1)
+		blocks[len(blocks)-1].Hash =
+			blocks[len(blocks)-1].CalculateHash()
+		competing.SetBlocks(blocks)
 	}
 
-	if _, err := local.Reorganize(competing.Blocks); err != nil {
+	if _, err := local.Reorganize(competing.BlocksCopy()); err != nil {
 		t.Fatalf("Reorganize: %v", err)
 	}
 
