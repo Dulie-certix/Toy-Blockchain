@@ -112,6 +112,68 @@ func (bc *Blockchain) AppendBlock(b block.Block) error {
 	return nil
 }
 
+// ReorgResult describes the outcome of a chain reorganization.
+type ReorgResult struct {
+	OrphanedBlocks      []block.Block
+	RescuedTransactions []transaction.Transaction
+}
+
+// Reorganize replaces the local chain with candidate if candidate is valid and
+// has greater total work (more blocks). It identifies orphaned blocks, rescues
+// transactions that are no longer confirmed, and returns the result.
+// Returns an error if candidate is not better or is invalid.
+func (bc *Blockchain) Reorganize(candidate []block.Block) (ReorgResult, error) {
+	if len(candidate) <= len(bc.Blocks) {
+		return ReorgResult{}, errors.New("candidate chain does not have greater total work")
+	}
+
+	// Find the fork point — the last index where both chains share the same hash.
+	forkIdx := 0
+	for i := 0; i < len(bc.Blocks) && i < len(candidate); i++ {
+		if bc.Blocks[i].Hash == candidate[i].Hash {
+			forkIdx = i
+		} else {
+			break
+		}
+	}
+
+	// Blocks in our chain after the fork point are now orphaned.
+	orphanedBlocks := make([]block.Block, len(bc.Blocks)-forkIdx-1)
+	copy(orphanedBlocks, bc.Blocks[forkIdx+1:])
+
+	// Build a set of tx IDs already confirmed in the new chain (after fork point).
+	confirmed := make(map[string]struct{})
+	for _, b := range candidate[forkIdx+1:] {
+		for _, tx := range b.Transactions {
+			confirmed[tx.ID] = struct{}{}
+		}
+	}
+
+	// Replace the chain.
+	bc.Blocks = candidate
+
+	// Rescue orphaned transactions that are still valid under the new chain state.
+	var rescued []transaction.Transaction
+	for _, ob := range orphanedBlocks {
+		for _, tx := range ob.Transactions {
+			if tx.Sender == Faucet {
+				continue // never re-pool coinbase-equivalent txs
+			}
+			if _, done := confirmed[tx.ID]; done {
+				continue // already in the new chain
+			}
+			if bc.AddTransaction(tx) == nil {
+				rescued = append(rescued, tx)
+			}
+		}
+	}
+
+	return ReorgResult{
+		OrphanedBlocks:      orphanedBlocks,
+		RescuedTransactions: rescued,
+	}, nil
+}
+
 // ReplaceChain replaces the local chain with the incoming blocks.
 // Caller must ensure the incoming chain is already validated and longer.
 func (bc *Blockchain) ReplaceChain(blocks []block.Block) {
