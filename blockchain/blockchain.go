@@ -2,6 +2,7 @@ package blockchain
 
 import (
 	"errors"
+	"strings"
 	"time"
 	"toy-blockchain/block"
 	"toy-blockchain/mining"
@@ -85,6 +86,30 @@ func (bc *Blockchain) MineBlock() (mining.MineResult, error) {
 	bc.Blocks = append(bc.Blocks, newBlock)
 	bc.Pending = []transaction.Transaction{}
 	return result, nil
+}
+
+// AppendBlock appends a fully-mined block received from a peer.
+// It checks hash integrity, PoW prefix, and linkage to the current tip.
+func (bc *Blockchain) AppendBlock(b block.Block) error {
+	if b.Hash != b.CalculateHash() {
+		return errors.New("block hash integrity check failed")
+	}
+	target := strings.Repeat("0", mining.ActiveDifficulty)
+	if !strings.HasPrefix(b.Hash, target) {
+		return errors.New("block does not meet proof-of-work difficulty")
+	}
+	tip := bc.GetLatestBlock()
+	if b.PreviousHash != tip.Hash {
+		return errors.New("block does not link to current chain tip")
+	}
+	if b.Index != tip.Index+1 {
+		return errors.New("block index is not sequential")
+	}
+	if b.Timestamp <= tip.Timestamp {
+		return errors.New("block timestamp must be greater than previous block")
+	}
+	bc.Blocks = append(bc.Blocks, b)
+	return nil
 }
 
 func (bc *Blockchain) Size() int {

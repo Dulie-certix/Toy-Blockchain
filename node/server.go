@@ -5,31 +5,36 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"toy-blockchain/block"
 	"toy-blockchain/blockchain"
 	"toy-blockchain/transaction"
 	"toy-blockchain/validation"
 )
 
 type Server struct {
-	bc      *blockchain.Blockchain
-	kp      KeyPair
-	peers   *PeerSet
-	mu      sync.RWMutex
-	seenTxs map[string]struct{}
-	mux     *http.ServeMux
+	bc         *blockchain.Blockchain
+	kp         KeyPair
+	peers      *PeerSet
+	mu         sync.RWMutex
+	seenTxs    map[string]struct{}
+	seenBlocks map[string]struct{}
+	mux        *http.ServeMux
 }
 
 func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet) *Server {
 	s := &Server{
-		bc:      bc,
-		kp:      kp,
-		peers:   peers,
-		seenTxs: make(map[string]struct{}),
+		bc:         bc,
+		kp:         kp,
+		peers:      peers,
+		seenTxs:    make(map[string]struct{}),
+		seenBlocks: make(map[string]struct{}),
 	}
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("/status", s.handleStatus)
 	s.mux.HandleFunc("/blockchain", s.handleBlockchain)
 	s.mux.HandleFunc("/transactions", s.handleTransactions)
+	s.mux.HandleFunc("/blocks", s.handleBlocks)
+	s.mux.HandleFunc("/mine", s.handleMine)
 	s.mux.HandleFunc("/peers", s.handlePeers)
 	return s
 }
@@ -90,7 +95,7 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if _, seen := s.seenTxs[tx.ID]; seen {
 		s.mu.Unlock()
-		w.WriteHeader(http.StatusAlreadyReported) // 208 — already processed, no re-broadcast
+		w.WriteHeader(http.StatusAlreadyReported)
 		return
 	}
 	err := s.bc.AddTransaction(tx)
@@ -108,8 +113,72 @@ func (s *Server) handleTransactions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"id": tx.ID})
 }
 
+// POST /mine — mine pending transactions and broadcast the new block to peers
+func (s *Server) handleMine(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.mu.Lock()
+	result, err := s.bc.MineBlock()
+	if err != nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	minedBlock := s.bc.GetLatestBlock()
+	s.seenBlocks[minedBlock.Hash] = struct{}{}
+	peers := s.peers.List()
+	s.mu.Unlock()
+
+	go s.broadcastBlock(minedBlock, peers)
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"index":    minedBlock.Index,
+		"hash":     minedBlock.Hash,
+		"nonce":    result.Nonce,
+		"attempts": result.Attempts,
+		"elapsed":  result.Elapsed.String(),
+	})
+}
+
+// POST /blocks — receive a gossiped block from a peer
+func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var b block.Block
+	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+		return
+	}
+
+	s.mu.Lock()
+	if _, seen := s.seenBlocks[b.Hash]; seen {
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusAlreadyReported)
+		return
+	}
+	if err := s.bc.AppendBlock(b); err != nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.seenBlocks[b.Hash] = struct{}{}
+	peers := s.peers.List()
+	s.mu.Unlock()
+
+	go s.broadcastBlock(b, peers)
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"index": b.Index,
+		"hash":  b.Hash,
+	})
+}
+
 // broadcastTx fans the transaction out to all known peers, fire-and-forget.
-// Peer failures are silently ignored — gossip is best-effort.
 func (s *Server) broadcastTx(tx transaction.Transaction, peers []string) {
 	data, err := json.Marshal(tx)
 	if err != nil {
@@ -117,8 +186,23 @@ func (s *Server) broadcastTx(tx transaction.Transaction, peers []string) {
 	}
 	for _, addr := range peers {
 		go func(peer string) {
-			url := "http://" + peer + "/transactions"
-			resp, err := http.Post(url, "application/json", bytes.NewReader(data))
+			resp, err := http.Post("http://"+peer+"/transactions", "application/json", bytes.NewReader(data))
+			if err == nil {
+				resp.Body.Close()
+			}
+		}(addr)
+	}
+}
+
+// broadcastBlock fans the block out to all known peers, fire-and-forget.
+func (s *Server) broadcastBlock(b block.Block, peers []string) {
+	data, err := json.Marshal(b)
+	if err != nil {
+		return
+	}
+	for _, addr := range peers {
+		go func(peer string) {
+			resp, err := http.Post("http://"+peer+"/blocks", "application/json", bytes.NewReader(data))
 			if err == nil {
 				resp.Body.Close()
 			}
