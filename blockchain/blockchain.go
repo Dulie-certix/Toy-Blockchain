@@ -112,6 +112,12 @@ func (bc *Blockchain) AppendBlock(b block.Block) error {
 	return nil
 }
 
+// ReplaceChain replaces the local chain with the incoming blocks.
+// Caller must ensure the incoming chain is already validated and longer.
+func (bc *Blockchain) ReplaceChain(blocks []block.Block) {
+	bc.Blocks = blocks
+}
+
 func (bc *Blockchain) Size() int {
 	return len(bc.Blocks)
 }

@@ -3,6 +3,8 @@ package node
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"toy-blockchain/block"
@@ -35,6 +37,7 @@ func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet) *Server {
 	s.mux.HandleFunc("/transactions", s.handleTransactions)
 	s.mux.HandleFunc("/blocks", s.handleBlocks)
 	s.mux.HandleFunc("/mine", s.handleMine)
+	s.mux.HandleFunc("/sync", s.handleSync)
 	s.mux.HandleFunc("/peers", s.handlePeers)
 	return s
 }
@@ -246,6 +249,71 @@ func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// POST /sync — fetch a peer's chain and replace ours if it is valid and longer
+func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Address string `json:"address"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Address == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "address required"})
+		return
+	}
+
+	incoming, err := fetchChain(body.Address)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not fetch chain: " + err.Error()})
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(incoming) <= len(s.bc.Blocks) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "already up to date"})
+		return
+	}
+
+	candidate := &blockchain.Blockchain{Blocks: incoming}
+	if valid, idx := validation.IsValid(candidate); !valid {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("incoming chain invalid at block %d", idx),
+		})
+		return
+	}
+
+	// Mark all new block hashes as seen to suppress redundant gossip
+	for _, b := range incoming {
+		s.seenBlocks[b.Hash] = struct{}{}
+	}
+	s.bc.ReplaceChain(incoming)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "synced",
+		"blocks": len(incoming),
+	})
+}
+
+// fetchChain fetches the full blockchain from a peer via GET /blockchain.
+func fetchChain(addr string) ([]block.Block, error) {
+	resp, err := http.Get("http://" + addr + "/blockchain")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("peer returned status " + resp.Status)
+	}
+	var blocks []block.Block
+	if err := json.NewDecoder(resp.Body).Decode(&blocks); err != nil {
+		return nil, err
+	}
+	return blocks, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
