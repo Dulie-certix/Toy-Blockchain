@@ -16,7 +16,7 @@ import (
 // at the given index, using a different timestamp to produce a different hash.
 func buildCompetingBlock(t *testing.T, prevHash string, index int, ts int64) []byte {
 	t.Helper()
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	tx := transaction.NewTransaction(blockchain.Faucet, "Bob", 50)
 	bc.AddTransaction(tx)
 

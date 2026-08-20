@@ -28,13 +28,13 @@ func (n *e2eNode) url() string { return "http://" + n.addr }
 // startE2ENode starts a real TCP server on addr and waits until it accepts connections.
 // It does NOT register a t.Cleanup — caller controls lifetime via stopE2ENode.
 func startE2ENode(addr string) (*e2eNode, error) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	kp, err := node.GenerateKeyPair()
 	if err != nil {
 		return nil, err
 	}
 	peers := node.NewPeerSet(addr)
-	srv := node.NewServer(bc, kp, peers)
+	srv := node.NewServer(bc, kp, peers, "", "", 0)
 
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

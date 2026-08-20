@@ -16,10 +16,10 @@ import (
 // broadcast HTTP calls from peers actually reach it.
 func newGossipServer(t *testing.T) (*node.Server, *httptest.Server) {
 	t.Helper()
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	kp, _ := node.GenerateKeyPair()
 	peers := node.NewPeerSet("") // self-addr unused in tests
-	srv := node.NewServer(bc, kp, peers)
+	srv := node.NewServer(bc, kp, peers, "", "", 0)
 	hs := httptest.NewServer(srv)
 	t.Cleanup(hs.Close)
 	return srv, hs

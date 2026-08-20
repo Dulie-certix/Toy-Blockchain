@@ -13,7 +13,7 @@ import (
 
 // TestConcurrentAddTransaction — many goroutines call AddTransaction simultaneously.
 func TestConcurrentAddTransaction(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	const n = 50
 	var wg sync.WaitGroup
 	wg.Add(n)
@@ -32,7 +32,7 @@ func TestConcurrentAddTransaction(t *testing.T) {
 
 // TestConcurrentMineAndRead — one goroutine mines while others read Size/GetLatestBlock.
 func TestConcurrentMineAndRead(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	// Pre-load pending so MineBlock won't fail on first call.
 	bc.AddTransaction(transaction.NewTransaction(blockchain.Faucet, "Alice", 1))
 
@@ -61,7 +61,7 @@ func TestConcurrentMineAndRead(t *testing.T) {
 
 // TestConcurrentGetBalance — many goroutines read balances while one mines.
 func TestConcurrentGetBalance(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	bc.AddTransaction(transaction.NewTransaction(blockchain.Faucet, "Alice", 100))
 	bc.MineBlock() //nolint:errcheck
 

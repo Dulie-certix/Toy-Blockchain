@@ -2,6 +2,7 @@ package blockchain
 
 import (
 	"errors"
+	"math/big"
 	"strings"
 	"sync"
 	"time"
@@ -18,9 +19,49 @@ type Blockchain struct {
 	Pending []transaction.Transaction
 }
 
+// TotalWork returns the cumulative proof-of-work for a chain as a *big.Int.
+// Each block contributes 2^difficulty to the total, which is the expected
+// number of hashes needed to find a valid nonce at that difficulty.
+func TotalWork(blocks []block.Block) *big.Int {
+	total := new(big.Int)
+	for _, b := range blocks {
+		if b.Index == 0 {
+			continue // genesis contributes no work
+		}
+		blockWork := new(big.Int).Lsh(big.NewInt(1), uint(b.Difficulty))
+		total.Add(total, blockWork)
+	}
+	return total
+}
+
+// ChainWork returns the total work of this blockchain's current chain.
+func (bc *Blockchain) ChainWork() *big.Int {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	return TotalWork(bc.Blocks)
+}
+
+// nextDifficulty computes the difficulty for the next block.
+// Called under at least a read lock.
+func nextDifficulty(blocks []block.Block) int {
+	current := blocks[0].Difficulty
+	n := len(blocks)
+	if n < 2 || (n-1)%mining.RetargetInterval != 0 {
+		return current
+	}
+	// Window: from block (n-1-RetargetInterval) to block (n-1).
+	windowStart := blocks[n-1-mining.RetargetInterval].Timestamp
+	windowEnd := blocks[n-1].Timestamp
+	newDiff := mining.Retarget(windowStart, windowEnd, current)
+	if newDiff != current {
+		return newDiff
+	}
+	return current
+}
+
 // Create a Blockchain
-func NewBlockchain() *Blockchain {
-	genesis := block.NewGenesisBlock()
+func NewBlockchain(difficulty, maxTransactions int) *Blockchain {
+	genesis := block.NewGenesisBlock(difficulty, maxTransactions)
 	return &Blockchain{
 		Blocks:  []block.Block{genesis},
 		Pending: []transaction.Transaction{},
@@ -78,8 +119,13 @@ func (bc *Blockchain) AddTransaction(tx transaction.Transaction) error {
 		}
 	}
 	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	for _, p := range bc.Pending {
+		if p.ID == tx.ID {
+			return errors.New("duplicate transaction")
+		}
+	}
 	bc.Pending = append(bc.Pending, tx)
-	bc.mu.Unlock()
 	return nil
 }
 
@@ -88,6 +134,15 @@ func (bc *Blockchain) PendingCount() int {
 	bc.mu.RLock()
 	defer bc.mu.RUnlock()
 	return len(bc.Pending)
+}
+
+// PendingSnapshot returns a copy of the pending transaction pool.
+func (bc *Blockchain) PendingSnapshot() []transaction.Transaction {
+	bc.mu.RLock()
+	defer bc.mu.RUnlock()
+	out := make([]transaction.Transaction, len(bc.Pending))
+	copy(out, bc.Pending)
+	return out
 }
 
 // BlocksCopy returns a deep copy of the chain suitable for serialisation.
@@ -109,19 +164,35 @@ func (bc *Blockchain) MineBlock() (mining.MineResult, error) {
 		return mining.MineResult{}, errors.New("no pending transactions to mine")
 	}
 	latest := bc.Blocks[len(bc.Blocks)-1]
-	pendingSnap := make([]transaction.Transaction, len(bc.Pending))
-	copy(pendingSnap, bc.Pending)
+	genesis := bc.Blocks[0]
+	maxTx := genesis.MaxTransactions
+	batch := bc.Pending
+	if maxTx > 0 && len(batch) > maxTx {
+		batch = batch[:maxTx]
+	}
+	pendingSnap := make([]transaction.Transaction, len(batch))
+	copy(pendingSnap, batch)
 	bc.mu.RUnlock()
 
 	// --- mine without holding any lock ---
-	newBlock := block.Block{
-		Index:        latest.Index + 1,
-		Timestamp:    time.Now().Unix(),
-		Transactions: pendingSnap,
-		PreviousHash: latest.Hash,
-		Nonce:        0,
+	newDiff := genesis.Difficulty
+	{
+		// Snapshot blocks for retarget calculation (no lock needed — we already
+		// have a consistent snapshot from the read-lock phase above).
+		bc.mu.RLock()
+		newDiff = nextDifficulty(bc.Blocks)
+		bc.mu.RUnlock()
 	}
-	result := mining.Mine(&newBlock, mining.ActiveDifficulty)
+	newBlock := block.Block{
+		Index:           latest.Index + 1,
+		Timestamp:       time.Now().Unix(),
+		Transactions:    pendingSnap,
+		PreviousHash:    latest.Hash,
+		Nonce:           0,
+		Difficulty:      newDiff,
+		MaxTransactions: genesis.MaxTransactions,
+	}
+	result := mining.Mine(&newBlock, newDiff)
 	if result.Hash == "" {
 		return mining.MineResult{}, errors.New("mining failed: nonce space exhausted")
 	}
@@ -135,7 +206,18 @@ func (bc *Blockchain) MineBlock() (mining.MineResult, error) {
 		return mining.MineResult{}, errors.New("chain tip changed during mining; retry")
 	}
 	bc.Blocks = append(bc.Blocks, newBlock)
-	bc.Pending = []transaction.Transaction{}
+	// Remove only the mined txs from the pending pool.
+	minedIDs := make(map[string]struct{}, len(newBlock.Transactions))
+	for _, tx := range newBlock.Transactions {
+		minedIDs[tx.ID] = struct{}{}
+	}
+	filtered := bc.Pending[:0]
+	for _, tx := range bc.Pending {
+		if _, done := minedIDs[tx.ID]; !done {
+			filtered = append(filtered, tx)
+		}
+	}
+	bc.Pending = filtered
 	bc.mu.Unlock()
 	return result, nil
 }
@@ -146,12 +228,21 @@ func (bc *Blockchain) AppendBlock(b block.Block) error {
 	if b.Hash != b.CalculateHash() {
 		return errors.New("block hash integrity check failed")
 	}
-	target := strings.Repeat("0", mining.ActiveDifficulty)
+	bc.mu.Lock()
+	defer bc.mu.Unlock()
+	genesis := bc.Blocks[0]
+	target := strings.Repeat("0", b.Difficulty)
 	if !strings.HasPrefix(b.Hash, target) {
 		return errors.New("block does not meet proof-of-work difficulty")
 	}
-	bc.mu.Lock()
-	defer bc.mu.Unlock()
+	// Difficulty must match what the chain expects for this height.
+	expectedDiff := nextDifficulty(bc.Blocks)
+	if b.Difficulty != expectedDiff {
+		return errors.New("block difficulty does not match expected difficulty")
+	}
+	if b.MaxTransactions != genesis.MaxTransactions {
+		return errors.New("block max-transactions does not match chain")
+	}
 	tip := bc.Blocks[len(bc.Blocks)-1]
 	if b.PreviousHash != tip.Hash {
 		return errors.New("block does not link to current chain tip")
@@ -162,7 +253,22 @@ func (bc *Blockchain) AppendBlock(b block.Block) error {
 	if b.Timestamp <= tip.Timestamp {
 		return errors.New("block timestamp must be greater than previous block")
 	}
+	if genesis.MaxTransactions > 0 && len(b.Transactions) > genesis.MaxTransactions {
+		return errors.New("block exceeds max transactions")
+	}
 	bc.Blocks = append(bc.Blocks, b)
+	// Remove txs confirmed in this block from the pending pool.
+	confirmed := make(map[string]struct{}, len(b.Transactions))
+	for _, tx := range b.Transactions {
+		confirmed[tx.ID] = struct{}{}
+	}
+	filtered := bc.Pending[:0]
+	for _, tx := range bc.Pending {
+		if _, done := confirmed[tx.ID]; !done {
+			filtered = append(filtered, tx)
+		}
+	}
+	bc.Pending = filtered
 	return nil
 }
 
@@ -181,6 +287,10 @@ func (bc *Blockchain) Reorganize(candidate []block.Block) (ReorgResult, error) {
 	defer bc.mu.Unlock()
 
 	if len(candidate) <= len(bc.Blocks) {
+		return ReorgResult{}, errors.New("candidate chain does not have greater total work")
+	}
+	// Use cumulative work instead of block count.
+	if TotalWork(candidate).Cmp(TotalWork(bc.Blocks)) <= 0 {
 		return ReorgResult{}, errors.New("candidate chain does not have greater total work")
 	}
 
@@ -249,15 +359,33 @@ func (bc *Blockchain) addTransactionLocked(tx transaction.Transaction) error {
 			return errors.New("insufficient balance")
 		}
 	}
+	for _, p := range bc.Pending {
+		if p.ID == tx.ID {
+			return errors.New("duplicate transaction")
+		}
+	}
 	bc.Pending = append(bc.Pending, tx)
 	return nil
 }
 
-// ReplaceChain replaces the local chain with the incoming blocks.
-// Caller must ensure the incoming chain is already validated and longer.
+// ReplaceChain replaces the local chain with the incoming blocks and removes
+// any pending txs that are already confirmed in the new chain.
 func (bc *Blockchain) ReplaceChain(blocks []block.Block) {
 	bc.mu.Lock()
 	defer bc.mu.Unlock()
+	confirmed := make(map[string]struct{})
+	for _, b := range blocks {
+		for _, tx := range b.Transactions {
+			confirmed[tx.ID] = struct{}{}
+		}
+	}
+	filtered := bc.Pending[:0]
+	for _, tx := range bc.Pending {
+		if _, done := confirmed[tx.ID]; !done {
+			filtered = append(filtered, tx)
+		}
+	}
+	bc.Pending = filtered
 	bc.Blocks = blocks
 }
 

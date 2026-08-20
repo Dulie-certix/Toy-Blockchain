@@ -1,0 +1,511 @@
+{
+  "info": {
+    "name": "Toy Blockchain API",
+    "_postman_id": "toy-blockchain-collection",
+    "description": "Complete API collection for the Toy Blockchain node. Run nodes with:\n  go run main.go --http-port 8001 --difficulty 1\n  go run main.go --http-port 8002 --difficulty 1\n  go run main.go --http-port 8003 --difficulty 1",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "node1", "value": "localhost:8001", "type": "string" },
+    { "key": "node2", "value": "localhost:8002", "type": "string" },
+    { "key": "node3", "value": "localhost:8003", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "01 - Status",
+      "item": [
+        {
+          "name": "GET /status — Node 1",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node1}}/status", "protocol": "http", "host": ["{{node1}}"], "path": ["status"] }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "status": "OK",
+              "code": 200,
+              "body": "{\n  \"blocks\": 1,\n  \"pending\": 0,\n  \"public_key\": \"27c5316249eb8ff05a136749f0c54cf43f934730c9ca4f24e59953eac91b5c64\",\n  \"valid\": true\n}"
+            }
+          ]
+        },
+        {
+          "name": "GET /status — Node 2",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node2}}/status", "protocol": "http", "host": ["{{node2}}"], "path": ["status"] }
+          },
+          "response": []
+        },
+        {
+          "name": "GET /status — Node 3",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node3}}/status", "protocol": "http", "host": ["{{node3}}"], "path": ["status"] }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "02 - Blockchain",
+      "item": [
+        {
+          "name": "GET /blockchain — Node 1",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node1}}/blockchain", "protocol": "http", "host": ["{{node1}}"], "path": ["blockchain"] }
+          },
+          "response": [
+            {
+              "name": "200 OK — genesis only",
+              "status": "OK",
+              "code": 200,
+              "body": "[\n  {\n    \"Index\": 0,\n    \"Timestamp\": 1700000000,\n    \"Transactions\": [],\n    \"PreviousHash\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n    \"Nonce\": 0,\n    \"Hash\": \"...\"\n  }\n]"
+            }
+          ]
+        },
+        {
+          "name": "GET /blockchain — Node 2",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node2}}/blockchain", "protocol": "http", "host": ["{{node2}}"], "path": ["blockchain"] }
+          },
+          "response": []
+        },
+        {
+          "name": "GET /blockchain — Node 3",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node3}}/blockchain", "protocol": "http", "host": ["{{node3}}"], "path": ["blockchain"] }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "03 - Transactions",
+      "item": [
+        {
+          "name": "POST /transactions — FAUCET to Alice (Node 1)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ID\": \"aabbccdd11223344aabbccdd11223344\",\n  \"Sender\": \"FAUCET\",\n  \"Recipient\": \"Alice\",\n  \"Amount\": 100,\n  \"PublicKey\": \"\",\n  \"Signature\": \"\"\n}"
+            },
+            "url": { "raw": "http://{{node1}}/transactions", "protocol": "http", "host": ["{{node1}}"], "path": ["transactions"] }
+          },
+          "response": [
+            {
+              "name": "201 Created",
+              "status": "Created",
+              "code": 201,
+              "body": "{\n  \"id\": \"aabbccdd11223344aabbccdd11223344\"\n}"
+            },
+            {
+              "name": "208 Already Reported (duplicate)",
+              "status": "Already Reported",
+              "code": 208,
+              "body": ""
+            },
+            {
+              "name": "400 Bad Request (invalid)",
+              "status": "Bad Request",
+              "code": 400,
+              "body": "{\n  \"error\": \"invalid transaction signature\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /transactions — FAUCET to Bob (Node 2)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ID\": \"bbccddee22334455bbccddee22334455\",\n  \"Sender\": \"FAUCET\",\n  \"Recipient\": \"Bob\",\n  \"Amount\": 50,\n  \"PublicKey\": \"\",\n  \"Signature\": \"\"\n}"
+            },
+            "url": { "raw": "http://{{node2}}/transactions", "protocol": "http", "host": ["{{node2}}"], "path": ["transactions"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /transactions — Invalid (no signature, non-FAUCET)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ID\": \"ccddee ff33445566ccddee ff33445566\",\n  \"Sender\": \"Alice\",\n  \"Recipient\": \"Bob\",\n  \"Amount\": 40,\n  \"PublicKey\": \"\",\n  \"Signature\": \"\"\n}"
+            },
+            "url": { "raw": "http://{{node1}}/transactions", "protocol": "http", "host": ["{{node1}}"], "path": ["transactions"] }
+          },
+          "response": [
+            {
+              "name": "400 Bad Request",
+              "status": "Bad Request",
+              "code": 400,
+              "body": "{\n  \"error\": \"invalid transaction signature\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /transactions — Negative amount (rejected)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"ID\": \"ddeeff0044556677ddeeff0044556677\",\n  \"Sender\": \"FAUCET\",\n  \"Recipient\": \"Alice\",\n  \"Amount\": -10,\n  \"PublicKey\": \"\",\n  \"Signature\": \"\"\n}"
+            },
+            "url": { "raw": "http://{{node1}}/transactions", "protocol": "http", "host": ["{{node1}}"], "path": ["transactions"] }
+          },
+          "response": [
+            {
+              "name": "400 Bad Request",
+              "status": "Bad Request",
+              "code": 400,
+              "body": "{\n  \"error\": \"amount must be positive\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 - Mining",
+      "item": [
+        {
+          "name": "POST /mine — Node 1",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "http://{{node1}}/mine", "protocol": "http", "host": ["{{node1}}"], "path": ["mine"] }
+          },
+          "response": [
+            {
+              "name": "201 Created",
+              "status": "Created",
+              "code": 201,
+              "body": "{\n  \"attempts\": 14,\n  \"elapsed\": \"312.1µs\",\n  \"hash\": \"000a2c428caa815c2ee5dbcd405060f7fcdd3c76a31a898c75e38ac98878e8c2\",\n  \"index\": 1,\n  \"nonce\": 13\n}"
+            },
+            {
+              "name": "400 Bad Request (no pending txs)",
+              "status": "Bad Request",
+              "code": 400,
+              "body": "{\n  \"error\": \"no pending transactions to mine\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /mine — Node 2",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "http://{{node2}}/mine", "protocol": "http", "host": ["{{node2}}"], "path": ["mine"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /mine — Node 3",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "http://{{node3}}/mine", "protocol": "http", "host": ["{{node3}}"], "path": ["mine"] }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "05 - Peers",
+      "item": [
+        {
+          "name": "GET /peers — Node 1",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node1}}/peers", "protocol": "http", "host": ["{{node1}}"], "path": ["peers"] }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "status": "OK",
+              "code": 200,
+              "body": "{\n  \"peers\": []\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /peers — Node 1 adds Node 2",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8002\"\n}"
+            },
+            "url": { "raw": "http://{{node1}}/peers", "protocol": "http", "host": ["{{node1}}"], "path": ["peers"] }
+          },
+          "response": [
+            {
+              "name": "201 Created",
+              "status": "Created",
+              "code": 201,
+              "body": "{\n  \"address\": \"localhost:8002\"\n}"
+            },
+            {
+              "name": "400 Bad Request (duplicate)",
+              "status": "Bad Request",
+              "code": 400,
+              "body": "{\n  \"error\": \"duplicate peer: localhost:8002\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /peers — Node 1 adds Node 3",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8003\"\n}"
+            },
+            "url": { "raw": "http://{{node1}}/peers", "protocol": "http", "host": ["{{node1}}"], "path": ["peers"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /peers — Node 2 adds Node 1",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8001\"\n}"
+            },
+            "url": { "raw": "http://{{node2}}/peers", "protocol": "http", "host": ["{{node2}}"], "path": ["peers"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /peers — Node 2 adds Node 3",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8003\"\n}"
+            },
+            "url": { "raw": "http://{{node2}}/peers", "protocol": "http", "host": ["{{node2}}"], "path": ["peers"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /peers — Node 3 adds Node 1",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8001\"\n}"
+            },
+            "url": { "raw": "http://{{node3}}/peers", "protocol": "http", "host": ["{{node3}}"], "path": ["peers"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /peers — Node 3 adds Node 2",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8002\"\n}"
+            },
+            "url": { "raw": "http://{{node3}}/peers", "protocol": "http", "host": ["{{node3}}"], "path": ["peers"] }
+          },
+          "response": []
+        },
+        {
+          "name": "DELETE /peers — Node 1 removes Node 2",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8002\"\n}"
+            },
+            "url": { "raw": "http://{{node1}}/peers", "protocol": "http", "host": ["{{node1}}"], "path": ["peers"] }
+          },
+          "response": [
+            {
+              "name": "204 No Content",
+              "status": "No Content",
+              "code": 204,
+              "body": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06 - Blocks (Gossip)",
+      "item": [
+        {
+          "name": "POST /blocks — Send block to Node 2 (copy hash from GET /blockchain)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"Index\": 1,\n  \"Timestamp\": 1700000001,\n  \"Transactions\": [\n    {\n      \"ID\": \"aabbccdd11223344aabbccdd11223344\",\n      \"Sender\": \"FAUCET\",\n      \"Recipient\": \"Alice\",\n      \"Amount\": 100,\n      \"PublicKey\": \"\",\n      \"Signature\": \"\"\n    }\n  ],\n  \"PreviousHash\": \"<genesis_hash_here>\",\n  \"Nonce\": 13,\n  \"Hash\": \"<block_hash_here>\"\n}"
+            },
+            "url": { "raw": "http://{{node2}}/blocks", "protocol": "http", "host": ["{{node2}}"], "path": ["blocks"] }
+          },
+          "response": [
+            {
+              "name": "201 Created",
+              "status": "Created",
+              "code": 201,
+              "body": "{\n  \"hash\": \"000a2c...\",\n  \"index\": 1\n}"
+            },
+            {
+              "name": "208 Already Reported (duplicate)",
+              "status": "Already Reported",
+              "code": 208,
+              "body": ""
+            },
+            {
+              "name": "400 Bad Request (invalid block)",
+              "status": "Bad Request",
+              "code": 400,
+              "body": "{\n  \"error\": \"block hash integrity check failed\"\n}"
+            },
+            {
+              "name": "409 Conflict (fork detected)",
+              "status": "Conflict",
+              "code": 409,
+              "body": "{\n  \"error\": \"fork detected\",\n  \"height\": 1,\n  \"incoming\": \"000abc...\",\n  \"local\": \"000def...\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "07 - Sync",
+      "item": [
+        {
+          "name": "POST /sync — Node 3 syncs from Node 1",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8001\"\n}"
+            },
+            "url": { "raw": "http://{{node3}}/sync", "protocol": "http", "host": ["{{node3}}"], "path": ["sync"] }
+          },
+          "response": [
+            {
+              "name": "200 OK — synced",
+              "status": "OK",
+              "code": 200,
+              "body": "{\n  \"blocks\": 3,\n  \"status\": \"synced\"\n}"
+            },
+            {
+              "name": "200 OK — already up to date",
+              "status": "OK",
+              "code": 200,
+              "body": "{\n  \"status\": \"already up to date\"\n}"
+            },
+            {
+              "name": "400 Bad Request (invalid chain)",
+              "status": "Bad Request",
+              "code": 400,
+              "body": "{\n  \"error\": \"incoming chain invalid at block 2\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "POST /sync — Node 2 syncs from Node 1",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8001\"\n}"
+            },
+            "url": { "raw": "http://{{node2}}/sync", "protocol": "http", "host": ["{{node2}}"], "path": ["sync"] }
+          },
+          "response": []
+        },
+        {
+          "name": "POST /sync — Node 1 syncs from Node 2",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"localhost:8002\"\n}"
+            },
+            "url": { "raw": "http://{{node1}}/sync", "protocol": "http", "host": ["{{node1}}"], "path": ["sync"] }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "08 - Forks",
+      "item": [
+        {
+          "name": "GET /forks — Node 1",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node1}}/forks", "protocol": "http", "host": ["{{node1}}"], "path": ["forks"] }
+          },
+          "response": [
+            {
+              "name": "200 OK — no forks",
+              "status": "OK",
+              "code": 200,
+              "body": "{\n  \"forks\": []\n}"
+            },
+            {
+              "name": "200 OK — fork detected",
+              "status": "OK",
+              "code": 200,
+              "body": "{\n  \"forks\": [\n    {\n      \"height\": 1,\n      \"incoming_hash\": \"000abc...\",\n      \"local_hash\": \"000def...\",\n      \"prev_hash\": \"000genesis...\"\n    }\n  ]\n}"
+            }
+          ]
+        },
+        {
+          "name": "GET /forks — Node 2",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node2}}/forks", "protocol": "http", "host": ["{{node2}}"], "path": ["forks"] }
+          },
+          "response": []
+        },
+        {
+          "name": "GET /forks — Node 3",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "http://{{node3}}/forks", "protocol": "http", "host": ["{{node3}}"], "path": ["forks"] }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

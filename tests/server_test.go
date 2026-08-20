@@ -13,13 +13,13 @@ import (
 
 func newTestServer(t *testing.T) *node.Server {
 	t.Helper()
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	kp, err := node.GenerateKeyPair()
 	if err != nil {
 		t.Fatalf("GenerateKeyPair: %v", err)
 	}
 	peers := node.NewPeerSet(":9999")
-	return node.NewServer(bc, kp, peers)
+	return node.NewServer(bc, kp, peers, "", "", 0)
 }
 
 // GET /status returns 200 with expected fields
@@ -87,10 +87,10 @@ func TestPostFaucetTransactionCreated(t *testing.T) {
 
 // POST /transactions with a valid signed transaction returns 201
 func TestPostSignedTransactionCreated(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	kp, _ := node.GenerateKeyPair()
 	peers := node.NewPeerSet(":9999")
-	srv := node.NewServer(bc, kp, peers)
+	srv := node.NewServer(bc, kp, peers, "", "", 0)
 
 	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	bc.AddTransaction(fund)

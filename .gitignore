@@ -2,12 +2,23 @@
 toy-blockchain
 toy-blockchain.exe
 
-# Runtime state
-ledger.json
-ledger.json.tmp
+# Runtime data files (per-node)
+ledger*.json
+ledger*.json.tmp
+wallets*.json
+wallets*.json.tmp
+identity*.json
+identity*.json.tmp
+mempool*.json
+mempool*.json.tmp
 
 # IDE
 .vscode/
+.idea/
+
+# OS
+Thumbs.db
+.DS_Store
 
 # Assessment PDF
 *.pdf

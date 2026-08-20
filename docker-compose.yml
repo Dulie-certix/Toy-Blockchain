@@ -1,0 +1,54 @@
+services:
+  node1:
+    build: .
+    command: >
+      --http-port 8001
+      --sync-interval 10
+      --no-cli
+    ports:
+      - "8001:8001"
+    volumes:
+      - node1-data:/data
+    networks:
+      - blockchain
+
+  node2:
+    build: .
+    command: >
+      --http-port 8002
+      --peers node1:8001
+      --sync-interval 10
+      --no-cli
+    ports:
+      - "8002:8002"
+    volumes:
+      - node2-data:/data
+    networks:
+      - blockchain
+    depends_on:
+      - node1
+
+  node3:
+    build: .
+    command: >
+      --http-port 8003
+      --peers node1:8001
+      --sync-interval 10
+      --no-cli
+    ports:
+      - "8003:8003"
+    volumes:
+      - node3-data:/data
+    networks:
+      - blockchain
+    depends_on:
+      - node1
+
+volumes:
+  node1-data:
+  node2-data:
+  node3-data:
+
+networks:
+  blockchain:
+    driver: bridge

@@ -52,7 +52,7 @@ func TestMiningTarget(t *testing.T) {
 
 // 3a. Honest chain validates as valid
 func TestHonestChainValid(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	bc.AddTransaction(tx)
 	bc.MineBlock()
@@ -65,7 +65,7 @@ func TestHonestChainValid(t *testing.T) {
 
 // 3b. Tampered block fails validation
 func TestTamperedChainInvalid(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	bc.AddTransaction(tx)
 	bc.MineBlock()
@@ -82,7 +82,7 @@ func TestTamperedChainInvalid(t *testing.T) {
 
 // 4a. Overspend rejected
 func TestOverspendRejected(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	tx := signedTx("Alice", "Bob", 50)
 	err := bc.AddTransaction(tx)
 	if err == nil {
@@ -92,7 +92,7 @@ func TestOverspendRejected(t *testing.T) {
 
 // 4b. Negative amount rejected
 func TestNegativeAmountRejected(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	tx := transaction.NewTransaction(blockchain.Faucet, "Alice", -10)
 	err := bc.AddTransaction(tx)
 	if err == nil {
@@ -102,7 +102,7 @@ func TestNegativeAmountRejected(t *testing.T) {
 
 // 4c. FAUCET can fund accounts freely
 func TestFaucetAccepted(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	err := bc.AddTransaction(tx)
 	if err != nil {
@@ -112,7 +112,7 @@ func TestFaucetAccepted(t *testing.T) {
 
 // 5a. Signed transaction is accepted by blockchain
 func TestSignedTransactionAccepted(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	bc.AddTransaction(fund)
 	bc.MineBlock()
@@ -125,7 +125,7 @@ func TestSignedTransactionAccepted(t *testing.T) {
 
 // 5b. Unsigned non-FAUCET transaction is rejected
 func TestUnsignedTransactionRejected(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	bc.AddTransaction(fund)
 	bc.MineBlock()
@@ -138,7 +138,7 @@ func TestUnsignedTransactionRejected(t *testing.T) {
 
 // 5c. Tampered signed transaction is rejected
 func TestTamperedSignatureRejected(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	bc.AddTransaction(fund)
 	bc.MineBlock()
@@ -152,7 +152,7 @@ func TestTamperedSignatureRejected(t *testing.T) {
 
 // 5d. Chain with signed transactions validates correctly
 func TestSignedChainValid(t *testing.T) {
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	bc.AddTransaction(fund)
 	bc.MineBlock()

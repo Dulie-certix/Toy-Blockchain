@@ -77,10 +77,10 @@ func TestSyncAlreadyUpToDate(t *testing.T) {
 // TestSyncInvalidChainRejected — a node serving a tampered chain is rejected.
 func TestSyncInvalidChainRejected(t *testing.T) {
 	// Build a node with a tampered chain manually
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	kp, _ := node.GenerateKeyPair()
 	peers := node.NewPeerSet("")
-	srvBad := node.NewServer(bc, kp, peers)
+	srvBad := node.NewServer(bc, kp, peers, "", "", 0)
 
 	// Add a block with a bad hash directly into the blockchain
 	tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)

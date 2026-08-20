@@ -37,7 +37,7 @@ func mineBlock(t *testing.T, bc *blockchain.Blockchain, txs []transaction.Transa
 // using FAUCET transactions so no signing is needed.
 func buildChain(t *testing.T, n int) *blockchain.Blockchain {
 	t.Helper()
-	bc := blockchain.NewBlockchain()
+	bc := blockchain.NewBlockchain(3, 0)
 	for i := 0; i < n; i++ {
 		tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 10)
 		mineBlock(t, bc, []transaction.Transaction{tx})
@@ -72,12 +72,12 @@ func buildValidCompetingBlock(t *testing.T, prevHash string, index int, tsOffset
 
 // TestReorgReplacesChain — Reorganize replaces local chain with a longer valid candidate.
 func TestReorgReplacesChain(t *testing.T) {
-	local := blockchain.NewBlockchain()
+	local := blockchain.NewBlockchain(3, 0)
 	tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	mineBlock(t, local, []transaction.Transaction{tx})
 
 	// Build a longer competing chain from genesis
-	competing := blockchain.NewBlockchain()
+	competing := blockchain.NewBlockchain(3, 0)
 	for i := 0; i < 3; i++ {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Bob", 10)
 		competing.AddTransaction(tx2)
@@ -106,11 +106,11 @@ func TestReorgReplacesChain(t *testing.T) {
 
 // TestReorgRejectsShortChain — Reorganize rejects a candidate that is not longer.
 func TestReorgRejectsShortChain(t *testing.T) {
-	local := blockchain.NewBlockchain()
+	local := blockchain.NewBlockchain(3, 0)
 	tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	mineBlock(t, local, []transaction.Transaction{tx})
 
-	shorter := blockchain.NewBlockchain() // only genesis
+	shorter := blockchain.NewBlockchain(3, 0) // only genesis
 	_, err := local.Reorganize(shorter.BlocksCopy())
 	if err == nil {
 		t.Error("expected error for shorter candidate chain, got nil")
@@ -119,7 +119,7 @@ func TestReorgRejectsShortChain(t *testing.T) {
 
 // TestReorgOrphanedBlocksIdentified — orphaned blocks are correctly identified.
 func TestReorgOrphanedBlocksIdentified(t *testing.T) {
-	local := blockchain.NewBlockchain()
+	local := blockchain.NewBlockchain(3, 0)
 	// Mine 2 blocks on local
 	for i := 0; i < 2; i++ {
 		tx := transaction.NewTransaction(blockchain.Faucet, "Alice", 10)
@@ -134,7 +134,7 @@ func TestReorgOrphanedBlocksIdentified(t *testing.T) {
 	}
 
 	// Build a 4-block competing chain from genesis (longer)
-	competing := blockchain.NewBlockchain()
+	competing := blockchain.NewBlockchain(3, 0)
 	for i := 0; i < 3; i++ {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Bob", 5)
 		competing.AddTransaction(tx2)
@@ -160,7 +160,7 @@ func TestReorgOrphanedBlocksIdentified(t *testing.T) {
 // TestReorgRescuesOrphanedTransactions — non-FAUCET txs from orphaned blocks
 // that are still valid are returned to the pending pool.
 func TestReorgRescuesOrphanedTransactions(t *testing.T) {
-	local := blockchain.NewBlockchain()
+	local := blockchain.NewBlockchain(3, 0)
 
 	// Fund Alice via FAUCET on local
 	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
@@ -173,7 +173,7 @@ func TestReorgRescuesOrphanedTransactions(t *testing.T) {
 	mineBlock(t, local, []transaction.Transaction{aliceTx})
 
 	// Build a longer competing chain that also funds Alice but does NOT include aliceTx
-	competing := blockchain.NewBlockchain()
+	competing := blockchain.NewBlockchain(3, 0)
 	for i := 0; i < 3; i++ {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 		competing.AddTransaction(tx2)
@@ -212,11 +212,11 @@ func TestReorgRescuesOrphanedTransactions(t *testing.T) {
 
 // TestReorgFaucetTxNotRescued — FAUCET transactions are never re-pooled.
 func TestReorgFaucetTxNotRescued(t *testing.T) {
-	local := blockchain.NewBlockchain()
+	local := blockchain.NewBlockchain(3, 0)
 	faucetTx := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	mineBlock(t, local, []transaction.Transaction{faucetTx})
 
-	competing := blockchain.NewBlockchain()
+	competing := blockchain.NewBlockchain(3, 0)
 	for i := 0; i < 2; i++ {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Bob", 5)
 		competing.AddTransaction(tx2)
@@ -242,13 +242,13 @@ func TestReorgFaucetTxNotRescued(t *testing.T) {
 
 // TestReorgLedgerRebuilt — after reorg, GetBalance reflects the new chain.
 func TestReorgLedgerRebuilt(t *testing.T) {
-	local := blockchain.NewBlockchain()
+	local := blockchain.NewBlockchain(3, 0)
 	// Fund Alice 100 on local chain
 	fund := transaction.NewTransaction(blockchain.Faucet, "Alice", 100)
 	mineBlock(t, local, []transaction.Transaction{fund})
 
 	// Competing chain funds Bob 200 instead
-	competing := blockchain.NewBlockchain()
+	competing := blockchain.NewBlockchain(3, 0)
 	for i := 0; i < 2; i++ {
 		tx2 := transaction.NewTransaction(blockchain.Faucet, "Bob", 200)
 		competing.AddTransaction(tx2)

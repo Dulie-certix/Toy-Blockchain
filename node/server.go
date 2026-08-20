@@ -5,19 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
+	"time"
 	"toy-blockchain/block"
 	"toy-blockchain/blockchain"
+	"toy-blockchain/storage"
 	"toy-blockchain/transaction"
 	"toy-blockchain/validation"
 )
 
 type Server struct {
-	bc    *blockchain.Blockchain
-	kp    KeyPair
-	peers *PeerSet
-	forks *ForkSet
+	bc          *blockchain.Blockchain
+	kp          KeyPair
+	peers       *PeerSet
+	forks       *ForkSet
+	dataFile    string
+	mempoolFile string
+	selfAddr    string
 
 	// mu protects only seenTxs and seenBlocks.
 	// blockchain state is protected by blockchain's own internal mutex.
@@ -28,14 +34,17 @@ type Server struct {
 	mux *http.ServeMux
 }
 
-func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet) *Server {
+func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet, dataFile string, mempoolFile string, syncInterval time.Duration) *Server {
 	s := &Server{
-		bc:         bc,
-		kp:         kp,
-		peers:      peers,
-		forks:      NewForkSet(),
-		seenTxs:    make(map[string]struct{}),
-		seenBlocks: make(map[string]struct{}),
+		bc:          bc,
+		kp:          kp,
+		peers:       peers,
+		forks:       NewForkSet(),
+		dataFile:    dataFile,
+		mempoolFile: mempoolFile,
+		selfAddr:    peers.selfAddr,
+		seenTxs:     make(map[string]struct{}),
+		seenBlocks:  make(map[string]struct{}),
 	}
 	s.mux = http.NewServeMux()
 	s.mux.HandleFunc("/status", s.handleStatus)
@@ -46,7 +55,78 @@ func NewServer(bc *blockchain.Blockchain, kp KeyPair, peers *PeerSet) *Server {
 	s.mux.HandleFunc("/sync", s.handleSync)
 	s.mux.HandleFunc("/forks", s.handleForks)
 	s.mux.HandleFunc("/peers", s.handlePeers)
+	s.mux.HandleFunc("/peers/known", s.handlePeersKnown)
+	s.mux.HandleFunc("/pending", s.handlePending)
+	if syncInterval > 0 {
+		go s.autoSyncLoop(syncInterval)
+	}
 	return s
+}
+
+// autoSyncLoop periodically pulls the longest valid chain AND pending txs from every peer.
+func (s *Server) autoSyncLoop(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		for _, peer := range s.peers.List() {
+			s.syncPeer(peer)
+		}
+	}
+}
+
+// syncPeer syncs chain and pending txs from a single peer.
+// Calls MarkFailed on network errors and MarkSuccess on a clean contact.
+func (s *Server) syncPeer(peer string) {
+	// 1. Chain sync — adopt if heavier (more cumulative work) and valid.
+	incoming, err := fetchChain(peer)
+	if err != nil {
+		s.peers.MarkFailed(peer)
+		log.Printf("[peer-health] %s unreachable (%v)\n", peer, err)
+		return
+	}
+	s.peers.MarkSuccess(peer)
+
+	if blockchain.TotalWork(incoming).Cmp(s.bc.ChainWork()) > 0 {
+		candidate := &blockchain.Blockchain{}
+		candidate.SetBlocks(incoming)
+		if valid, _ := validation.IsValid(candidate); valid {
+			s.bc.ReplaceChain(incoming)
+			s.mu.Lock()
+			for _, b := range incoming {
+				s.seenBlocks[b.Hash] = struct{}{}
+			}
+			s.mu.Unlock()
+			s.autoSave()
+			log.Printf("[auto-sync] chain adopted from %s (%d blocks)\n", peer, len(incoming))
+		}
+	}
+
+	// 2. Peer discovery — learn new peers from this peer.
+	go s.discoverPeers(peer)
+
+	// 3. Pending tx sync — pull txs we haven't seen yet.
+	peerTxs, err := fetchPending(peer)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	unseen := make([]transaction.Transaction, 0)
+	for _, tx := range peerTxs {
+		if _, seen := s.seenTxs[tx.ID]; !seen {
+			unseen = append(unseen, tx)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, tx := range unseen {
+		if err := s.bc.AddTransaction(tx); err != nil {
+			continue
+		}
+		s.mu.Lock()
+		s.seenTxs[tx.ID] = struct{}{}
+		s.mu.Unlock()
+		log.Printf("[auto-sync] pulled pending tx %s from %s\n", tx.ID[:8], peer)
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +224,7 @@ func (s *Server) handleMine(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	go s.broadcastBlock(minedBlock, peers)
+	s.autoSave()
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"index":    minedBlock.Index,
@@ -197,6 +278,7 @@ func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 						s.mu.Unlock()
 
 						go s.broadcastBlock(b, peers)
+						s.autoSave()
 						writeJSON(w, http.StatusOK, map[string]any{
 							"status":   "reorg",
 							"orphaned": len(result.OrphanedBlocks),
@@ -225,6 +307,7 @@ func (s *Server) handleBlocks(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	go s.broadcastBlock(b, peers)
+	s.autoSave()
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"index": b.Index,
@@ -267,6 +350,15 @@ func (s *Server) buildCompetingChain(incoming block.Block) []block.Block {
 		}
 	}
 	return nil
+}
+
+// GET /pending — return current pending transaction pool
+func (s *Server) handlePending(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.bc.PendingSnapshot())
 }
 
 // GET /forks — return all detected forks
@@ -330,6 +422,12 @@ func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		// Immediately sync from the newly added peer.
+		go s.syncPeer(body.Address)
+		// Register ourselves back on the remote peer (bidirectional).
+		if s.selfAddr != "" {
+			go s.registerSelfOn(body.Address)
+		}
 		writeJSON(w, http.StatusCreated, map[string]string{"address": body.Address})
 
 	case http.MethodDelete:
@@ -348,7 +446,7 @@ func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// POST /sync — fetch a peer's chain and replace ours if it is valid and longer
+// POST /sync — fetch a peer's chain and replace ours if it has more cumulative work
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -362,14 +460,13 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Network fetch — no lock held.
 	incoming, err := fetchChain(body.Address)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "could not fetch chain: " + err.Error()})
 		return
 	}
 
-	if len(incoming) <= s.bc.Size() {
+	if blockchain.TotalWork(incoming).Cmp(s.bc.ChainWork()) <= 0 {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "already up to date"})
 		return
 	}
@@ -383,15 +480,13 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ReplaceChain acquires blockchain's write lock internally.
 	s.bc.ReplaceChain(incoming)
-
-	// Mark all new block hashes as seen to suppress redundant gossip.
 	s.mu.Lock()
 	for _, b := range incoming {
 		s.seenBlocks[b.Hash] = struct{}{}
 	}
 	s.mu.Unlock()
+	s.autoSave()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "synced",
@@ -416,8 +511,182 @@ func fetchChain(addr string) ([]block.Block, error) {
 	return blocks, nil
 }
 
+// fetchPending fetches the pending transaction pool from a peer via GET /pending.
+func fetchPending(addr string) ([]transaction.Transaction, error) {
+	resp, err := http.Get("http://" + addr + "/pending")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("peer returned status " + resp.Status)
+	}
+	var txs []transaction.Transaction
+	if err := json.NewDecoder(resp.Body).Decode(&txs); err != nil {
+		return nil, err
+	}
+	return txs, nil
+}
+
+// registerSelfOn tells a remote peer to add us to their peer list.
+func (s *Server) registerSelfOn(peer string) {
+	if s.selfAddr == "" {
+		return
+	}
+	// Strip leading colon — selfAddr may be ":8001", peer expects "host:port".
+	self := s.selfAddr
+	if len(self) > 0 && self[0] == ':' {
+		self = "localhost" + self
+	}
+	data, _ := json.Marshal(map[string]string{"address": self})
+	resp, err := http.Post("http://"+peer+"/peers", "application/json", bytes.NewReader(data))
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+// autoSave persists the chain and mempool to disk; logs a warning on failure.
+func (s *Server) autoSave() {
+	if s.dataFile != "" {
+		if err := storage.SaveBlockchain(s.bc, s.dataFile); err != nil {
+			log.Printf("[save] chain warning: %v\n", err)
+		}
+	}
+	if s.mempoolFile != "" {
+		if err := storage.SaveMempool(s.bc, s.mempoolFile); err != nil {
+			log.Printf("[save] mempool warning: %v\n", err)
+		}
+	}
+}
+
+// StartupSync fetches the heaviest valid chain from all known peers and adopts it.
+func (s *Server) StartupSync() {
+	var bestChain []block.Block
+	for _, peer := range s.peers.List() {
+		incoming, err := fetchChain(peer)
+		if err != nil {
+			continue
+		}
+		if blockchain.TotalWork(incoming).Cmp(blockchain.TotalWork(bestChain)) > 0 {
+			candidate := &blockchain.Blockchain{}
+			candidate.SetBlocks(incoming)
+			if valid, _ := validation.IsValid(candidate); valid {
+				bestChain = incoming
+			}
+		}
+	}
+	if len(bestChain) > 0 {
+		s.bc.ReplaceChain(bestChain)
+		s.mu.Lock()
+		for _, b := range bestChain {
+			s.seenBlocks[b.Hash] = struct{}{}
+		}
+		s.mu.Unlock()
+		s.autoSave()
+		log.Printf("[startup-sync] adopted chain (%d blocks) from peers\n", len(bestChain))
+	}
+}
+
+// ── CLI-callable methods ──────────────────────────────────────────────────────
+
+func (s *Server) ListPeers() []string { return s.peers.List() }
+func (s *Server) AddPeer(addr string) error {
+	if err := s.peers.Add(addr); err != nil {
+		return err
+	}
+	go s.syncPeer(addr)
+	if s.selfAddr != "" {
+		go s.registerSelfOn(addr)
+	}
+	return nil
+}
+func (s *Server) RemovePeer(addr string)    { s.peers.Remove(addr) }
+func (s *Server) ListForks() []Fork         { return s.forks.List() }
+
+// BroadcastLatestBlock gossips the current tip block to all known peers.
+func (s *Server) BroadcastLatestBlock() {
+	b := s.bc.GetLatestBlock()
+	s.mu.Lock()
+	s.seenBlocks[b.Hash] = struct{}{}
+	peers := s.peers.List()
+	s.mu.Unlock()
+	go s.broadcastBlock(b, peers)
+}
+
+// SyncFrom fetches the chain from addr and replaces ours if it has more cumulative work.
+func (s *Server) SyncFrom(addr string) (status string, blocks int, err error) {
+	incoming, err := fetchChain(addr)
+	if err != nil {
+		return "", 0, err
+	}
+	if blockchain.TotalWork(incoming).Cmp(s.bc.ChainWork()) <= 0 {
+		return "already up to date", s.bc.Size(), nil
+	}
+	candidate := &blockchain.Blockchain{}
+	candidate.SetBlocks(incoming)
+	if valid, idx := validation.IsValid(candidate); !valid {
+		return "", 0, fmt.Errorf("incoming chain invalid at block %d", idx)
+	}
+	s.bc.ReplaceChain(incoming)
+	s.mu.Lock()
+	for _, b := range incoming {
+		s.seenBlocks[b.Hash] = struct{}{}
+	}
+	s.mu.Unlock()
+	return "synced", len(incoming), nil
+}
+
+// discoverPeers fetches the peer list from a known peer and adds any new ones.
+func (s *Server) discoverPeers(peer string) {
+	known, err := fetchKnownPeers(peer)
+	if err != nil {
+		return
+	}
+	for _, addr := range known {
+		if addr == s.selfAddr {
+			continue
+		}
+		if err := s.peers.Add(addr); err != nil {
+			continue // duplicate or self — skip silently
+		}
+		log.Printf("[peer-discovery] learned new peer %s from %s\n", addr, peer)
+		go s.syncPeer(addr)
+		if s.selfAddr != "" {
+			go s.registerSelfOn(addr)
+		}
+	}
+}
+
+// GET /peers/known — return all known peers (used for peer discovery)
+func (s *Server) handlePeersKnown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"peers": s.peers.List()})
+}
+
+// fetchKnownPeers fetches the peer list from a peer via GET /peers/known.
+func fetchKnownPeers(addr string) ([]string, error) {
+	resp, err := http.Get("http://" + addr + "/peers/known")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("peer returned status " + resp.Status)
+	}
+	var body struct {
+		Peers []string `json:"peers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	return body.Peers, nil
 }
