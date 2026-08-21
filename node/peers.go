@@ -13,6 +13,7 @@ type PeerSet struct {
 	mu       sync.RWMutex
 	peers    map[string]struct{}
 	failures map[string]int
+	removed  map[string]struct{}
 }
 
 func NewPeerSet(selfAddr string) *PeerSet {
@@ -20,6 +21,7 @@ func NewPeerSet(selfAddr string) *PeerSet {
 		selfAddr: selfAddr,
 		peers:    make(map[string]struct{}),
 		failures: make(map[string]int),
+		removed:  make(map[string]struct{}),
 	}
 }
 
@@ -56,6 +58,7 @@ func (ps *PeerSet) MarkFailed(addr string) {
 	if ps.failures[addr] >= maxPeerFailures {
 		delete(ps.peers, addr)
 		delete(ps.failures, addr)
+		ps.removed[addr] = struct{}{}
 	}
 }
 
@@ -66,6 +69,15 @@ func (ps *PeerSet) MarkSuccess(addr string) {
 	if _, exists := ps.peers[addr]; exists {
 		ps.failures[addr] = 0
 	}
+}
+
+// IsRemoved returns true if addr was auto-removed due to repeated failures.
+// Used by discoverPeers to avoid re-adding dead peers.
+func (ps *PeerSet) IsRemoved(addr string) bool {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+	_, ok := ps.removed[addr]
+	return ok
 }
 
 func (ps *PeerSet) List() []string {

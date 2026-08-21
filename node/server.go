@@ -533,11 +533,7 @@ func (s *Server) registerSelfOn(peer string) {
 	if s.selfAddr == "" {
 		return
 	}
-	// Strip leading colon — selfAddr may be ":8001", peer expects "host:port".
-	self := s.selfAddr
-	if len(self) > 0 && self[0] == ':' {
-		self = "localhost" + self
-	}
+	self := normalizeSelfAddr(s.selfAddr)
 	data, _ := json.Marshal(map[string]string{"address": self})
 	resp, err := http.Post("http://"+peer+"/peers", "application/json", bytes.NewReader(data))
 	if err == nil {
@@ -648,12 +644,14 @@ func (s *Server) discoverPeers(peer string) {
 	if err != nil {
 		return
 	}
+	self := normalizeSelfAddr(s.selfAddr)
 	for _, addr := range known {
-		if addr == s.selfAddr {
+		// Skip self and any address that was already removed (still in failures map).
+		if addr == self || addr == s.selfAddr || s.peers.IsRemoved(addr) {
 			continue
 		}
 		if err := s.peers.Add(addr); err != nil {
-			continue // duplicate or self — skip silently
+			continue // duplicate — skip silently
 		}
 		log.Printf("[peer-discovery] learned new peer %s from %s\n", addr, peer)
 		go s.syncPeer(addr)
@@ -661,6 +659,13 @@ func (s *Server) discoverPeers(peer string) {
 			go s.registerSelfOn(addr)
 		}
 	}
+}
+
+func normalizeSelfAddr(addr string) string {
+	if len(addr) > 0 && addr[0] == ':' {
+		return "localhost" + addr
+	}
+	return addr
 }
 
 // GET /peers/known — return all known peers (used for peer discovery)
